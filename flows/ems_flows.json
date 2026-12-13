@@ -9454,5 +9454,226 @@
   "wires": [
    []
   ]
+ },
+ {
+  "id": "aft_page",
+  "type": "ui-page",
+  "name": "Test",
+  "ui": "d2_base",
+  "path": "/test",
+  "icon": "test-tube",
+  "layout": "grid",
+  "theme": "d2_theme",
+  "breakpoints": [
+   {
+    "name": "Default",
+    "px": 0,
+    "cols": 6
+   },
+   {
+    "name": "Tablet",
+    "px": 576,
+    "cols": 12
+   },
+   {
+    "name": "Small Desktop",
+    "px": 900,
+    "cols": 18
+   },
+   {
+    "name": "Desktop",
+    "px": 1200,
+    "cols": 24
+   }
+  ],
+  "order": 11,
+  "className": "",
+  "visible": "true",
+  "disabled": "false"
+ },
+ {
+  "id": "aft_grp",
+  "type": "ui-group",
+  "name": "Alfen 1/3-fase test",
+  "page": "aft_page",
+  "width": "12",
+  "height": "1",
+  "order": 1,
+  "showTitle": true,
+  "className": "",
+  "visible": "true",
+  "disabled": "false",
+  "groupType": "default",
+  "keepLoaded": false
+ },
+ {
+  "id": "aft_note",
+  "type": "comment",
+  "z": "8dad7f9be4206a88",
+  "name": "Alfen 1/3-fase TEST (v4.10.8) — enkel handmatig testen, Engine rekent nog met 3 fasen",
+  "info": "Dashboard-pagina Test. Schrijft register 1215 (1 of 3 fasen) van de Alfen.\nVeiligheid: terug naar 3 fasen als EV-modus niet Handmatig is (wagen verbonden), wagen > 10 min weg, > 120 min op 1 fase, of net L1 > 31 A gedurende 10 s.\nLog: /home/pi/ems_logs/alfen/alfen_fasetest_<datum>.jsonl (zit in /ems-logs).",
+  "x": 550,
+  "y": 12040,
+  "wires": []
+ },
+ {
+  "id": "aft_tick",
+  "type": "inject",
+  "z": "8dad7f9be4206a88",
+  "name": "fasetest elke 5 s",
+  "props": [
+   {
+    "p": "payload"
+   },
+   {
+    "p": "topic",
+    "vt": "str"
+   }
+  ],
+  "repeat": "5",
+  "crontab": "",
+  "once": true,
+  "onceDelay": "20",
+  "topic": "tick",
+  "payload": "",
+  "payloadType": "date",
+  "x": 300,
+  "y": 12100,
+  "wires": [
+   [
+    "aft_fn"
+   ]
+  ]
+ },
+ {
+  "id": "aft_fn",
+  "type": "function",
+  "z": "8dad7f9be4206a88",
+  "name": "Alfen fasetest",
+  "func": "// Alfen 1/3-phase TEST tool v1 (6 Dec 2026). Manual test only: the Engine still assumes 3 phases.\n// Inputs:  topic 'tick' (5 s) | dashboard command {action: read|set1|set3|log|clear} (topic 'aft_cmd')\n//          | Modbus read reply (msg.aft === 'read', payload [value]) | write reply (msg.aft === 'write')\n// Outputs: 1 Modbus flex-getter (register 1215) | 2 Modbus flex-write (register 1215, fc 6)\n//          | 3 dashboard card (topic 'aft') | 4 file append (one JSON line per entry)\n// Safety (always active, whoever set 1 phase):\n// Physical check: phases with EV current > 2 A while the EV draws > 500 W (\"phys\") - the register alone is not\n// proof (known Alfen issue: register reads 3 but the car keeps charging on 1 phase until a reboot).\n//   phases = 1 and (EV mode not Manual while the car is connected | car disconnected > 10 min |\n//   1 phase > 120 min | grid L1 > 31 A for 10 s)  -> write 3 phases again (retry every 60 s, max 5).\n// Register 1215 \"charge using 1 or 3 phases\" (uint16, socket unit 1); needs \"Allow single-/multiphase\n// charging\" in ACE (Load balancing > Active balancing), which is on (checked 6 Dec).\n\nconst REG = 1215, UNIT = 1;\nconst FAST_MS = 5000, SLOW_READ_MS = 30000, WINDOW_MS = 10 * 60000, SLOW_LOG_MS = 60000;\nconst WRITE_TIMEOUT_MS = 15000, L1_MAX_A = 31, L1_HOLD_MS = 10000, ONE_PHASE_MAX_MS = 120 * 60000;\nconst DISCONNECTED_MAX_MS = 10 * 60000, REVERT_RETRY_MS = 60000, REVERT_MAX_TRIES = 5, MEM_LOG = 1000;\n\nconst now = Date.now();\nconst st = context.get('st') || { phases: null, phasesTs: 0, readTs: 0, readReqTs: 0, windowUntil: 0,\n    pending: null, onePhaseSince: 0, l1OverSince: 0, discSince: 0, revertTries: 0, lastRevertTs: 0,\n    lastSampleTs: 0, lastCardTs: 0, lastCardKey: '', warn: '', phys: null, fc: 6 };\nconst mem = context.get('mem') || [];\nconst out = [null, null, null, null];\nconst files = [];\n\nfunction n(v) { const x = Number(v); return Number.isFinite(x) ? Math.round(x * 100) / 100 : null; }\nfunction hm(ts) { return ts ? new Date(ts).toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '-'; }\nfunction snapshot() {\n    const s = flow.get('ems_settings') || {};\n    const last = flow.get('last_alfen_current_write') || {};\n    return {\n        ph: st.phases, state: flow.get('smart_ev_state_code') || null,\n        conn: flow.get('EV_Connected') === true, chg: flow.get('EV_Charging') === true,\n        pEv: n(flow.get('Actual_P_EV')), iEv: [n(flow.get('Actual_I1_EV')), n(flow.get('Actual_I2_EV')), n(flow.get('Actual_I3_EV'))],\n        iGrid: [n(flow.get('I1_Grid')), n(flow.get('I2_Grid')), n(flow.get('I3_Grid'))],\n        pBatt: n(flow.get('P_Batt')), setA: n(last.currentA), appliedA: n(flow.get('alfen_actual_applied_current')),\n        manual: s.ev_manual === true, manualKw: n(s.ev_manual_kw)\n    };\n}\nfunction log(ev, extra) {\n    const e = Object.assign({ t: new Date(now).toISOString(), ev }, extra || {}, { s: snapshot() });\n    mem.push(e); while (mem.length > MEM_LOG) mem.shift();\n    const d = new Date(now);\n    const day = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');\n    files.push({ filename: '/home/pi/ems_logs/alfen/alfen_fasetest_' + day + '.jsonl', payload: JSON.stringify(e) });\n}\nfunction requestRead(why, force) {\n    if (!force && st.readReqTs && now - st.readReqTs < 3000) return;\n    st.readReqTs = now;\n    out[0] = { aft: 'read', why, payload: { fc: 3, unitid: UNIT, address: REG, quantity: 1 } };\n}\nfunction requestWrite(value, why) {\n    st.pending = { value, ts: now, why };\n    st.windowUntil = Math.max(st.windowUntil, now + WINDOW_MS);\n    const fc = st.fc === 16 ? 16 : 6;   // fc 6 like evcc/Home Assistant; fc 16 only if the charger refuses fc 6\n    out[1] = { aft: 'write', value, why, payload: { value: fc === 16 ? [value] : value, fc, unitid: UNIT, address: REG, quantity: 1 } };\n    log('write', { value, why, fc });\n}\n\n// ---------------------------------------------------------------- inputs\nif (msg.error && (msg.aft === 'read' || msg.aft === 'write')) {\n    // catch node: Modbus exception (e.g. \"Illegal data value\" when ACE does not allow phase switching)\n    const txt = String(msg.error.message || msg.error).slice(0, 200);\n    log(msg.aft === 'read' ? 'readError' : 'writeError', { value: msg.value, err: txt });\n    if (msg.aft === 'write') {\n        st.pending = null; st.warn = 'Schrijven ' + msg.value + ' fase(n) mislukt: ' + txt;\n        if (st.fc !== 16 && /illegal ?function|exception[^0-9]*1\\b/i.test(txt)) {\n            st.fc = 16; log('fcSwitch', { to: 16 }); requestWrite(msg.value, 'opnieuw met fc 16');\n        }\n    }\n} else if (msg.aft === 'read') {\n    const regs = Array.isArray(msg.payload) ? msg.payload : (msg.payload && Array.isArray(msg.payload.data) ? msg.payload.data : []);\n    const v = Number(regs[0]);\n    st.readTs = now;\n    if (v === 1 || v === 3) {\n        if (v !== st.phases) { log('phaseRead', { from: st.phases, to: v }); }\n        if (v === 1 && st.phases !== 1) st.onePhaseSince = now;\n        if (v === 3) { st.onePhaseSince = 0; st.revertTries = 0; }\n        st.phases = v; st.phasesTs = now;\n        if (st.pending && st.pending.value === v) { log('confirmed', { value: v, afterS: Math.round((now - st.pending.ts) / 100) / 10 }); st.pending = null; st.warn = ''; }\n    } else {\n        log('readOdd', { raw: msg.payload });\n    }\n} else if (msg.aft === 'write' && !msg.error) {\n    log('writeAck', { value: msg.value });\n    requestRead('na schrijven', true);\n} else if (msg.topic === 'aft_cmd') {\n    const a = msg.payload && msg.payload.action;\n    const snap = snapshot();\n    if (a === 'read') { log('cmd', { action: a }); requestRead('knop'); st.windowUntil = Math.max(st.windowUntil, now + 60000); }\n    else if (a === 'log') { st.windowUntil = now + WINDOW_MS; log('cmd', { action: a }); }\n    else if (a === 'clear') { mem.length = 0; st.warn = ''; log('cmd', { action: a }); }\n    else if (a === 'set1') {\n        if (snap.conn && !snap.manual) { st.warn = '1 fase enkel in EV-modus Handmatig (of zonder wagen).'; log('refused', { action: a, reason: 'niet handmatig' }); }\n        else if (snap.iGrid[0] !== null && snap.iGrid[0] > 25) { st.warn = 'Net L1 nu ' + snap.iGrid[0] + ' A: eerst onder 25 A.'; log('refused', { action: a, reason: 'L1 te hoog' }); }\n        else { st.warn = ''; requestWrite(1, 'knop'); }\n    } else if (a === 'set3') { st.warn = ''; requestWrite(3, 'knop'); }\n}\n\n// ---------------------------------------------------------------- tick: reads, timeouts, safety, samples\nconst snap = snapshot();\nconst inWindow = now < st.windowUntil;\nif (!out[0] && (now - st.readReqTs >= (inWindow ? FAST_MS : SLOW_READ_MS))) requestRead(inWindow ? 'test' : 'periodiek');\nif (st.pending && now - st.pending.ts > WRITE_TIMEOUT_MS) {\n    log('notConfirmed', { value: st.pending.value, waitS: Math.round((now - st.pending.ts) / 1000), readNow: st.phases });\n    st.warn = 'Laadpaal bevestigde ' + st.pending.value + ' fase(n) niet binnen 15 s (leest ' + (st.phases || '?') + ').';\n    st.pending = null;\n}\nif (st.phases === 1) {\n    if (snap.conn) st.discSince = 0; else if (!st.discSince) st.discSince = now;\n    if (snap.iGrid[0] !== null && snap.iGrid[0] > L1_MAX_A) { if (!st.l1OverSince) st.l1OverSince = now; } else st.l1OverSince = 0;\n    let reason = null;\n    if (snap.conn && !snap.manual) reason = 'EV-modus niet meer Handmatig';\n    else if (st.discSince && now - st.discSince > DISCONNECTED_MAX_MS) reason = 'wagen > 10 min niet verbonden';\n    else if (st.onePhaseSince && now - st.onePhaseSince > ONE_PHASE_MAX_MS) reason = 'langer dan 120 min op 1 fase';\n    else if (st.l1OverSince && now - st.l1OverSince >= L1_HOLD_MS) reason = 'net L1 > ' + L1_MAX_A + ' A';\n    if (reason && !st.pending && now - st.lastRevertTs > REVERT_RETRY_MS) {\n        if (st.revertTries < REVERT_MAX_TRIES) {\n            st.revertTries++; st.lastRevertTs = now;\n            log('autoRevert', { reason, attempt: st.revertTries });\n            requestWrite(3, 'veiligheid: ' + reason);\n            st.warn = 'Terug naar 3 fasen: ' + reason + ' (poging ' + st.revertTries + ').';\n        } else if (st.revertTries === REVERT_MAX_TRIES) {\n            st.revertTries++;\n            st.warn = 'Laadpaal blijft op 1 fase na 5 pogingen: laadpaal herstarten (ACE of stroom af/aan).';\n            log('revertFailed', { reason });\n            node.warn('Alfen fasetest: laadpaal blijft op 1 fase (' + reason + ')');\n        }\n    }\n} else { st.discSince = 0; st.l1OverSince = 0; }\n// physical phase count (only meaningful while the EV really draws power)\nconst phys = snap.pEv !== null && snap.pEv > 500 && snap.iEv.every(x => x !== null) ? snap.iEv.filter(x => x > 2).length : null;\nif (phys !== st.phys) {\n    if (phys !== null || st.phys !== null) log('physPhases', { from: st.phys, to: phys });\n    st.phys = phys;\n}\nif (now - st.lastSampleTs >= (inWindow ? FAST_MS : SLOW_LOG_MS) && (inWindow || st.phases === 1)) { st.lastSampleTs = now; log('sample'); }\n\n// ---------------------------------------------------------------- dashboard card\nconst card = {\n    phases: st.phases, phasesAgeS: st.phasesTs ? Math.round((now - st.phasesTs) / 1000) : null,\n    pending: st.pending ? st.pending.value : null, windowLeftS: inWindow ? Math.round((st.windowUntil - now) / 1000) : 0,\n    warn: st.warn, snap, onePhaseMin: st.onePhaseSince ? Math.round((now - st.onePhaseSince) / 60000) : null,\n    canSet1: !(snap.conn && !snap.manual), phys: st.phys,\n    physOk: st.phys === null || st.phases === null ? null : st.phys === st.phases,\n    log: mem.slice(-40).reverse().map(e => ({ t: hm(Date.parse(e.t)), ev: e.ev, txt: (e.value !== undefined ? 'waarde ' + e.value + ' ' : '') + (e.reason || e.why || e.action || '') + (e.ev === 'fcSwitch' ? 'schrijven met functiecode 16' : '') + (e.ev === 'phaseRead' ? 'register ' + (e.from || '?') + ' -> ' + e.to : '') + (e.afterS !== undefined ? ' na ' + e.afterS + ' s' : '') + (e.err ? e.err : '') + (e.ev === 'physPhases' ? 'auto laadt op ' + (e.to === null ? '-' : e.to) + ' fase(n)' : ''),\n        ph: e.s.ph, pEv: e.s.pEv, iEv: e.s.iEv, iGrid: e.s.iGrid, state: e.s.state }))\n};\nconst key = JSON.stringify([card.phases, card.pending, card.warn, card.log.length && card.log[0].t, snap.pEv, snap.iGrid, snap.iEv, card.windowLeftS > 0, st.phys]);\nif (key !== st.lastCardKey || now - st.lastCardTs > 30000) { st.lastCardKey = key; st.lastCardTs = now; out[2] = { topic: 'aft', payload: card }; }\n\ncontext.set('st', st); context.set('mem', mem);\nnode.status({ fill: st.phases === 1 ? 'yellow' : 'grey', shape: 'dot', text: (st.phases || '?') + ' fase(n)' + (st.pending ? ', wacht op ' + st.pending.value : '') + (inWindow ? ', test-log' : '') });\nout[3] = files.length ? files : null;\nreturn out;\n",
+  "outputs": 4,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 560,
+  "y": 12140,
+  "wires": [
+   [
+    "aft_get"
+   ],
+   [
+    "aft_wr"
+   ],
+   [
+    "aft_card"
+   ],
+   [
+    "aft_file"
+   ]
+  ]
+ },
+ {
+  "id": "aft_get",
+  "type": "modbus-flex-getter",
+  "z": "8dad7f9be4206a88",
+  "name": "Alfen lees 1215 (fasen)",
+  "showStatusActivities": true,
+  "showErrors": true,
+  "showWarnings": true,
+  "server": "45116883a93e505c",
+  "keepMsgProperties": true,
+  "x": 860,
+  "y": 12100,
+  "wires": [
+   [
+    "aft_fn"
+   ],
+   []
+  ]
+ },
+ {
+  "id": "aft_wr",
+  "type": "modbus-flex-write",
+  "z": "8dad7f9be4206a88",
+  "name": "Alfen schrijf 1215 (fasen)",
+  "showStatusActivities": true,
+  "showErrors": true,
+  "showWarnings": true,
+  "server": "45116883a93e505c",
+  "emptyMsgOnFail": false,
+  "keepMsgProperties": true,
+  "delayOnStart": false,
+  "startDelayTime": "",
+  "x": 860,
+  "y": 12150,
+  "wires": [
+   [
+    "aft_fn"
+   ],
+   []
+  ]
+ },
+ {
+  "id": "aft_catch",
+  "type": "catch",
+  "z": "8dad7f9be4206a88",
+  "name": "fouten fasetest Modbus",
+  "scope": [
+   "aft_get",
+   "aft_wr"
+  ],
+  "uncaught": false,
+  "x": 300,
+  "y": 12180,
+  "wires": [
+   [
+    "aft_fn"
+   ]
+  ]
+ },
+ {
+  "id": "aft_card",
+  "type": "ui-template",
+  "z": "8dad7f9be4206a88",
+  "group": "aft_grp",
+  "page": "",
+  "ui": "",
+  "name": "Alfen fasetest kaart",
+  "order": 1,
+  "width": "12",
+  "height": "8",
+  "head": "",
+  "format": "<template>\n<div class=\"aft\">\n  <div v-if=\"!d\" class=\"dim\">Wachten op gegevens van de fasetest (elke 5 s)…</div>\n  <template v-else>\n    <div class=\"top\">\n      <div class=\"big\" :class=\"d.phases === 1 ? 'one' : 'three'\">{{ d.phases ? d.phases + ' fase' + (d.phases === 1 ? '' : 'n') : '?' }}</div>\n      <div class=\"sub\">\n        <div>Register 1215 · gelezen {{ d.phasesAgeS === null ? '-' : d.phasesAgeS + ' s geleden' }}</div>\n        <div v-if=\"d.pending\" class=\"wait\">Wacht op bevestiging: {{ d.pending }} fase(n)…</div>\n        <div v-if=\"d.onePhaseMin !== null\">Op 1 fase sinds {{ d.onePhaseMin }} min (max 120)</div>\n        <div v-if=\"d.phys !== null\" :class=\"d.physOk === false ? 'bad' : 'ok'\">\n          Auto laadt fysiek op {{ d.phys }} fase(n){{ d.physOk === false ? ' — verschilt van het register!' : '' }}\n        </div>\n        <div v-if=\"d.windowLeftS > 0\" class=\"dim\">Test-log elke 5 s, nog {{ Math.ceil(d.windowLeftS / 60) }} min</div>\n      </div>\n    </div>\n    <div v-if=\"d.warn\" class=\"warn\">{{ d.warn }}</div>\n\n    <table class=\"vals\">\n      <tr><td>Wagen</td><td>{{ d.snap.conn ? (d.snap.chg ? 'laadt' : 'verbonden') : 'niet verbonden' }}{{ d.snap.state ? ' (' + d.snap.state + ')' : '' }}</td></tr>\n      <tr><td>EV-modus</td><td>{{ d.snap.manual ? 'Handmatig ' + fmt(d.snap.manualKw) + ' kW' : 'niet Handmatig' }}</td></tr>\n      <tr><td>EV vermogen</td><td>{{ d.snap.pEv === null ? '-' : fmt(d.snap.pEv / 1000) + ' kW' }} · ingesteld {{ fmt(d.snap.setA) }} A · toegepast {{ fmt(d.snap.appliedA) }} A</td></tr>\n      <tr><td>EV stroom L1/L2/L3</td><td>{{ amps(d.snap.iEv) }}</td></tr>\n      <tr><td>Net L1/L2/L3</td><td :class=\"(d.snap.iGrid[0] || 0) > 28 ? 'bad' : ''\">{{ amps(d.snap.iGrid) }}</td></tr>\n      <tr><td>Batterij</td><td>{{ d.snap.pBatt === null ? '-' : fmt(d.snap.pBatt / 1000) + ' kW' }}</td></tr>\n    </table>\n\n    <div class=\"btns\">\n      <button @click=\"cmd('read')\">Lees</button>\n      <button :disabled=\"!d.canSet1 || d.pending !== null\" @click=\"cmd('set1')\">Zet op 1 fase</button>\n      <button :disabled=\"d.pending !== null\" @click=\"cmd('set3')\">Zet op 3 fasen</button>\n      <button @click=\"cmd('log')\">Log 10 min</button>\n      <button class=\"lite\" @click=\"cmd('clear')\">Lijst wissen</button>\n    </div>\n    <div v-if=\"!d.canSet1\" class=\"dim\">1 fase kan enkel in EV-modus Handmatig (of zonder wagen). Test bij voorkeur op 4,2 kW (6 A).</div>\n\n    <h4>Logboek (laatste 40)</h4>\n    <div class=\"log\">\n      <div v-for=\"(l, i) in d.log\" :key=\"i\" :class=\"cls(l.ev)\">\n        {{ l.t }} {{ l.ev }} {{ l.txt }}<span class=\"dim\"> · reg {{ l.ph || '?' }} · EV {{ l.pEv === null ? '-' : fmt(l.pEv / 1000) + ' kW' }} {{ amps(l.iEv) }} · net {{ amps(l.iGrid) }}</span>\n      </div>\n      <div v-if=\"!d.log.length\" class=\"dim\">Nog geen meldingen.</div>\n    </div>\n    <div class=\"dim\">Volledig logbestand: ems_logs/alfen/alfen_fasetest_&lt;datum&gt;.jsonl — zit in <a href=\"/ems-logs\" download>Alle logboeken</a>.</div>\n  </template>\n</div>\n</template>\n\n<script>\nexport default {\n    // Dashboard 2.0: Alfen 1/3-phase test card (page Test). Data from function \"Alfen fasetest\" (topic 'aft').\n    data() { return { d: null }; },\n    watch: {\n        msg: { handler: function (m) { if (m && m.topic === 'aft' && m.payload) this.d = m.payload; }, deep: false }\n    },\n    methods: {\n        cmd(action) { this.send({ topic: 'aft_cmd', payload: { action: action } }); },\n        fmt(v) { return v === null || v === undefined || !isFinite(v) ? '-' : (Math.round(v * 10) / 10).toString().replace('.', ','); },\n        amps(a) { return Array.isArray(a) ? a.map(x => this.fmt(x)).join(' / ') + ' A' : '-'; },\n        cls(ev) {\n            if (/Error|notConfirmed|revertFailed|refused/.test(ev)) return 'bad';\n            if (/autoRevert|write/.test(ev)) return 'act';\n            if (/confirmed|phaseRead|physPhases/.test(ev)) return 'ok';\n            return '';\n        }\n    },\n    mounted() {\n        const m = this.msg;\n        if (m && m.topic === 'aft' && m.payload) this.d = m.payload;\n    }\n};\n</script>\n\n<style>\n.aft { font-size:12px; line-height:1.35; width:100%; }\n.aft .top { display:flex; gap:12px; align-items:center; margin-bottom:6px; }\n.aft .big { font-size:26px; font-weight:bold; padding:4px 12px; border-radius:6px; white-space:nowrap; }\n.aft .big.three { background:#e8f4fa; color:#0094CE; }\n.aft .big.one { background:#fff4e0; color:#c77700; }\n.aft .sub div { margin:1px 0; }\n.aft .warn { background:#fdecea; color:#b3261e; border-radius:4px; padding:4px 8px; margin:4px 0; }\n.aft .wait { color:#c77700; }\n.aft .ok { color:#2e7d32; }\n.aft .bad { color:#d64541; }\n.aft .act { color:#c77700; }\n.aft .dim { color:#888; font-size:11px; }\n.aft table.vals { border-collapse:collapse; margin:4px 0 8px; }\n.aft table.vals td { padding:1px 8px 1px 0; vertical-align:top; }\n.aft table.vals td:first-child { color:#7a8395; white-space:nowrap; }\n.aft .btns { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 4px; }\n.aft button { border:1px solid #0094CE; background:#fff; color:#0094CE; border-radius:6px; padding:4px 10px; cursor:pointer; font-size:12px; }\n.aft button:hover:not(:disabled) { background:#0094CE; color:#fff; }\n.aft button:disabled { border-color:#ccc; color:#aaa; cursor:default; }\n.aft button.lite { border-color:#bbb; color:#777; }\n.aft h4 { margin:8px 0 4px; font-size:13px; font-weight:bold; color:#0094CE; }\n.aft .log { max-height:260px; overflow:auto; font-family:monospace; font-size:11px; background:#f6f7f9; border-radius:4px; padding:4px 6px; margin-bottom:6px; }\n.aft .log .dim { font-size:10px; }\n.aft a { color:#0094CE; }\n</style>\n",
+  "storeOutMessages": true,
+  "passthru": false,
+  "resendOnRefresh": true,
+  "templateScope": "local",
+  "className": "d2-auto",
+  "x": 860,
+  "y": 12200,
+  "wires": [
+   [
+    "aft_fn"
+   ]
+  ]
+ },
+ {
+  "id": "aft_file",
+  "type": "file",
+  "z": "8dad7f9be4206a88",
+  "name": "fasetest log (jsonl)",
+  "filename": "filename",
+  "filenameType": "msg",
+  "appendNewline": true,
+  "createDir": true,
+  "overwriteFile": "false",
+  "encoding": "none",
+  "x": 860,
+  "y": 12250,
+  "wires": [
+   []
+  ]
  }
 ]

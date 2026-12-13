@@ -2,7 +2,7 @@
 
 Home energy management system (EMS) built in Node-RED. It controls an SMA home battery, an SMA PV inverter, an Alfen EV charger and a Mitsubishi Ecodan heat pump on a dynamic (quarter-hour) electricity contract, while keeping the capacity-tariff peak under a fixed cap.
 
-**State:** EMS v4.10.7, Dashboard 2.0 only (v5.0.0), December 2026. See [docs/changelog.md](docs/changelog.md).
+**State:** EMS v4.10.8, Dashboard 2.0 only (v5.0.0), December 2026. See [docs/changelog.md](docs/changelog.md).
 
 ## Hardware
 

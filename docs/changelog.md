@@ -2,6 +2,12 @@
 
 Short history of the EMS. Dates are 2026.
 
+## v4.10.8 — 6 Dec
+- New Dashboard 2.0 page "Test" with an Alfen 1/3-phase test card: read register 1215, switch to 1 or 3 phases, live EV and grid current per phase, and a log. The physical phase count (phases with EV current > 2 A while the car draws > 500 W) is shown next to the register value, because the register alone is not proof.
+- Every action, write acknowledgement, read-back confirmation and a 5 s sample for 10 minutes go to `ems_logs/alfen/alfen_fasetest_<date>.jsonl`.
+- Safety: 1 phase only in EV mode Manual (or without a car) and with grid L1 ≤ 25 A; automatic return to 3 phases when the EV mode is no longer Manual, the car is away > 10 min, after 120 min on 1 phase, or grid L1 > 31 A for 10 s (max 5 retries, then a warning). Writes use function code 6, falling back to 16 once if the charger refuses.
+- Test tool only: the Engine still assumes 3 phases.
+
 ## v4.10.7 — 6 Dec
 - Home Manager multicast: length filter now before the 1-per-5 s rate limiter. Before, a non-telemetry Speedwire packet could win a 5 s window and be dropped by the filter afterwards; three in a row = 15 s without grid data and a 30–40 s fallback to SMA AUTO (GRID_L1_STALE, 1–15× per day).
 - Battery status card: power reading flagged "not live" from 40 s instead of 15 s (it is polled every 15 s; the Engine uses 45 s).
