@@ -22,7 +22,14 @@ The EMS controls a Mitsubishi Ecodan air-to-water heat pump directly, without Ho
 | Cable | 80 cm CN105 cable (PAP-05V-S housing) with Dupont ends. |
 | Pull-up | **10 kΩ between CN105 pin 3 (5 V) and pin 4 (TX of the heat pump).** |
 
+![ESP32 in the Ecodan hydrobox](img/ecodan-esp32-installed.jpg)
+
+*The ESP32-POE-ISO and the level shifter in the red box next to the FTC6 board, powered and connected by one PoE cable.*
+
 ### Wiring
+
+![CN105 wiring with the 10 kΩ pull-up](img/cn105-wiring.svg)
+
 
 CN105 on the FTC6, pin 1 at the top:
 
@@ -34,7 +41,7 @@ CN105 on the FTC6, pin 1 at the top:
 | 4 | black | TX of the heat pump (open collector) | pin 4 (RXD) |
 | 5 | red | RX of the heat pump | pin 3 (TXD) |
 
-The FTC transmit line is **open collector**. Without a pull-up it stays at ~0.3 V and the ESP never receives anything ("No reply received from the heatpump"). The level shifter does not provide a pull-up on its 5 V side, so a 10 kΩ resistor from pin 3 (5 V) to pin 4 is required. The ESP is powered by PoE, not by CN105.
+**Do not forget the 10 kΩ resistor.** The FTC transmit line is **open collector**. Without a pull-up it stays at ~0.3 V and the ESP never receives anything ("No reply received from the heatpump"). The level shifter does not provide a pull-up on its 5 V side, so a 10 kΩ resistor from pin 3 (5 V) to pin 4 is required. The ESP is powered by PoE, not by CN105.
 
 ## Firmware on the ESP32
 

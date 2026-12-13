@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 380" font-family="DejaVu Sans, Arial, sans-serif" font-size="15">
+<rect width="900" height="380" fill="#ffffff"/>
+<rect x="20" y="30" width="250" height="320" rx="10" fill="#e8f5e9" stroke="#2e7d32" stroke-width="2"/>
+<text x="145" y="58" text-anchor="middle" font-weight="bold">FTC6 – CN105</text>
+<text x="35" y="105" font-size="14"><tspan font-weight="bold">1</tspan>  12 V</text>
+<text x="35" y="122" font-size="11" fill="#555">wire: blue</text>
+<circle cx="270" cy="100" r="5" fill="#2e7d32"/>
+<text x="35" y="155" font-size="14"><tspan font-weight="bold">2</tspan>  GND</text>
+<text x="35" y="172" font-size="11" fill="#555">wire: green</text>
+<circle cx="270" cy="150" r="5" fill="#2e7d32"/>
+<text x="35" y="205" font-size="14"><tspan font-weight="bold">3</tspan>  5 V</text>
+<text x="35" y="222" font-size="11" fill="#555">wire: yellow</text>
+<circle cx="270" cy="200" r="5" fill="#2e7d32"/>
+<text x="35" y="255" font-size="14"><tspan font-weight="bold">4</tspan>  TX heat pump (open collector)</text>
+<text x="35" y="272" font-size="11" fill="#555">wire: black</text>
+<circle cx="270" cy="250" r="5" fill="#2e7d32"/>
+<text x="35" y="305" font-size="14"><tspan font-weight="bold">5</tspan>  RX heat pump</text>
+<text x="35" y="322" font-size="11" fill="#555">wire: red</text>
+<circle cx="270" cy="300" r="5" fill="#2e7d32"/>
+<rect x="560" y="120" width="150" height="210" rx="10" fill="#fdecea" stroke="#c62828" stroke-width="2"/>
+<text x="635" y="145" text-anchor="middle" font-weight="bold">UEXT-3TO5V</text>
+<text x="635" y="163" text-anchor="middle" font-size="12" fill="#555">level shifter, 5 V side</text>
+<circle cx="560" cy="200" r="5" fill="#c62828"/><text x="572" y="205" font-size="13">pin 2 GND</text>
+<circle cx="560" cy="300" r="5" fill="#c62828"/><text x="572" y="305" font-size="13">pin 3 TXD</text>
+<circle cx="560" cy="250" r="5" fill="#c62828"/><text x="572" y="255" font-size="13">pin 4 RXD</text>
+<rect x="760" y="150" width="125" height="150" rx="10" fill="#e3f2fd" stroke="#1565c0" stroke-width="2"/>
+<text x="822" y="190" text-anchor="middle" font-weight="bold">ESP32-</text><text x="822" y="210" text-anchor="middle" font-weight="bold">POE-ISO</text>
+<text x="822" y="240" text-anchor="middle" font-size="12">UEXT, 3.3 V</text><text x="822" y="258" text-anchor="middle" font-size="12">PoE Ethernet</text>
+<line x1="710" y1="225" x2="760" y2="225" stroke="#555" stroke-width="6"/><text x="735" y="215" text-anchor="middle" font-size="11" fill="#555">ribbon</text>
+<line x1="270" y1="150" x2="420" y2="150" stroke="#2e7d32" stroke-width="3"/><line x1="420" y1="150" x2="420" y2="200" stroke="#2e7d32" stroke-width="3"/><line x1="420" y1="200" x2="560" y2="200" stroke="#2e7d32" stroke-width="3"/>
+<line x1="270" y1="250" x2="560" y2="250" stroke="#000" stroke-width="3"/>
+<line x1="270" y1="300" x2="560" y2="300" stroke="#d32f2f" stroke-width="3"/>
+<line x1="270" y1="100" x2="300" y2="100" stroke="#1565c0" stroke-width="3"/><text x="306" y="105" font-size="12" fill="#777">not connected</text>
+<line x1="270" y1="200" x2="340" y2="200" stroke="#f9a825" stroke-width="3"/>
+<line x1="340" y1="200" x2="340" y2="208" stroke="#333" stroke-width="2"/>
+<rect x="330" y="208" width="20" height="34" fill="#fff59d" stroke="#e65100" stroke-width="3"/>
+<line x1="340" y1="242" x2="340" y2="250" stroke="#333" stroke-width="2"/><circle cx="340" cy="250" r="4" fill="#000"/>
+<text x="358" y="222" font-size="14" font-weight="bold" fill="#e65100">10 kΩ pull-up</text>
+<text x="358" y="240" font-size="12" fill="#e65100">required: without it no data</text>
+<text x="306" y="190" font-size="12" fill="#777">5 V only feeds the pull-up</text>
+<text x="450" y="372" text-anchor="middle" font-size="12" fill="#555">The ESP is powered by PoE, not by CN105. Pin 1 is at the top of the connector on the FTC6.</text>
+</svg>
