@@ -8,7 +8,9 @@
       <div class="sub">
         <div>Register 1215 · gelezen {{ d.phasesAgeS === null ? '-' : d.phasesAgeS + ' s geleden' }}</div>
         <div v-if="d.pending" class="wait">Wacht op bevestiging: {{ d.pending }} fase(n)…</div>
-        <div v-if="d.onePhaseMin !== null">Op 1 fase sinds {{ d.onePhaseMin }} min (max 120)</div>
+        <div v-if="d.onePhaseMin !== null">Op 1 fase sinds {{ d.onePhaseMin }} min</div>
+        <div>Automatisch wisselen: <b :class="d.auto ? 'ok' : 'dim'">{{ d.auto ? 'aan' : 'uit' }}</b>
+          <span v-if="d.auto && d.req"> · EMS wil {{ d.req.want }} fase{{ d.req.want === 1 ? '' : 'n' }} ({{ d.req.reason }}){{ d.req.surplusKw !== undefined ? ' · overschot ' + fmt(d.req.surplusKw) + ' kW' : '' }}</span></div>
         <div v-if="d.phys !== null" :class="d.physOk === false ? 'bad' : 'ok'">
           Auto laadt fysiek op {{ d.phys }} fase(n){{ d.physOk === false ? ' — verschilt van het register!' : '' }}
         </div>
@@ -32,8 +34,9 @@
       <button :disabled="d.pending !== null" @click="cmd('set3')">Zet op 3 fasen</button>
       <button @click="cmd('log')">Log 10 min</button>
       <button class="lite" @click="cmd('clear')">Lijst wissen</button>
+      <button :class="d.auto ? '' : 'lite'" @click="cmd(d.auto ? 'auto_off' : 'auto_on')">{{ d.auto ? 'Automatisch uitzetten' : 'Automatisch aanzetten' }}</button>
     </div>
-    <div v-if="!d.canSet1" class="dim">1 fase kan enkel in EV-modus Handmatig (of zonder wagen). Test bij voorkeur op 4,2 kW (6 A).</div>
+    <div v-if="!d.canSet1" class="dim">Met de knop kan 1 fase enkel in EV-modus Handmatig (of zonder wagen). Automatisch gebruikt de EMS 1 fase alleen voor laden op zonne-overschot (PV-OVERSCHOT, SMART tussen de geplande kwartieren).</div>
 
     <h4>Logboek (laatste 40)</h4>
     <div class="log">
@@ -49,7 +52,7 @@
 
 <script>
 export default {
-    // Dashboard 2.0: Alfen 1/3-phase test card (page Test). Data from function "Alfen fasetest" (topic 'aft').
+    // Dashboard 2.0: Alfen 1/3-phase card (page Test; v4.12.0 with automatic switching). Data from function "Alfen fasen" (topic 'aft').
     data() { return { d: null }; },
     watch: {
         msg: { handler: function (m) { if (m && m.topic === 'aft' && m.payload) this.d = m.payload; }, deep: false }
@@ -98,4 +101,3 @@ export default {
 .aft .log .dim { font-size:10px; }
 .aft a { color:#0094CE; }
 </style>
-

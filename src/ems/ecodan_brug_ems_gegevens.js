@@ -6,6 +6,7 @@
 //   slots: [[start_ms, buy_c_kwh, injection_c_kwh], ...] today + tomorrow
 //   pvExp: {date, w[96]} exportable PV forecast per clock quarter (W, today)
 //   temp:  [[ts, degC], ...] hourly temperature forecast
+//   pvDay: {ts, days: {date: kWh 11-16 h}} PV forecast today + tomorrow (v4.12.0, legionella day)
 // =====================================================================
 const pad = n => String(n).padStart(2, '0');
 const dkey = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
@@ -31,6 +32,16 @@ const pvArr = flow.get('ems_exportable_pv_forecast_quarters_today');
 const pvOk = flow.get('ems_pv_forecast_derived_valid') === true && flow.get('ems_pv_forecast_derived_date') === today &&
     Array.isArray(pvArr) && pvArr.length >= 96;
 
+// v4.12.0: forecast PV energy 11:00-16:00 per day (Forecast.Solar arrays of the SMART optimiser)
+const pvDays = {};
+for (const [k, d] of [['today', today], ['tomorrow', tomorrow]]) {
+    const arr = flow.get('smart_pv_' + k + '_w'), ts = num(flow.get('smart_pv_' + k + '_ts'));
+    if (flow.get('smart_pv_' + k + '_valid') === true && flow.get('smart_pv_' + k + '_date') === d && ts !== null &&
+        now.getTime() - ts < 6 * 3600000 && Array.isArray(arr) && arr.length >= 96) {
+        let e = 0; for (let q = 44; q < 64; q++) e += Math.max(0, Number(arr[q]) || 0) * 0.25 / 1000;
+        pvDays[d] = Math.round(e * 100) / 100;
+    }
+}
 const tf = flow.get('ems_temperature_forecast_v1');
 const temp = (tf && Array.isArray(tf.hourly)) ? tf.hourly.filter(p => p && num(p.ts) !== null && num(p.c) !== null).map(p => [p.ts, p.c]) : [];
 
@@ -39,6 +50,7 @@ global.set('ecodan_ems', {
     slots: slots,
     pvExp: pvOk ? { date: today, w: pvArr.slice(0, 96).map(x => Math.max(0, Number(x) || 0)) } : null,
     temp: temp,
+    pvDay: { ts: now.getTime(), days: pvDays },
     pGrid: num(flow.get('P_Grid')), pPv: num(flow.get('P_PV')), pHome: num(flow.get('P_Home_Consumption')),
     pBatt: num(flow.get('P_Batt')), soc: num(flow.get('Battery_Soc')),
     i1: num(flow.get('I1_Grid')), i2: num(flow.get('I2_Grid')), i3: num(flow.get('I3_Grid')),
@@ -48,4 +60,3 @@ global.set('ecodan_ems', {
 node.status({ fill: slots.length ? 'green' : 'yellow', shape: 'dot',
     text: slots.length + ' prijskwartieren · PV ' + (pvOk ? 'ok' : '–') + ' · ' + pad(now.getHours()) + ':' + pad(now.getMinutes()) });
 return null;
-

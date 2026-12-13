@@ -2,6 +2,29 @@
 
 Short history of the EMS. Dates are 2026.
 
+## v4.12.2 — 13 Dec
+- EV on 1 phase also when it charges from the grid (PRIJS, SMART planned quarter) and the peak room (8 kW cap − 0.3 kW − house load) is too small for 3 phases (1.7–4.5 kW for 2 min); back to 3 phases at once from 5.0 kW. Same safety rules as on PV (grid L1 ≤ 25 A to switch, > 31 A → 3 phases and no 1 phase for 30 min, ≥ 10 min between switches, max 6 per connection). Replay of 13 Dec 06:00–07:30 (heating 4–7 kW): 0.5 → 4.0 kWh, quarter peak 7.65 kW.
+- The 24 h history records every minute why the EV does (not) charge: target kW/A, phases, reason (PRICE, PRICE_WAIT, SMART, MAN, FULL, …), peak limit, room, Alfen state, and the peak-guard status.
+
+## v4.12.1 — 13 Dec
+- Fix (old bug): an EV paused by the peak guard (e.g. for a hot-water run) stayed paused as long as its request did not fit completely. PRIJS and SMART ask 11 kW, which never fits under 8 kW, so the car did not charge again until the mode was changed (13 Dec 03:50 → 10:35). Now it resumes on lasting room (≥ 4.6 kW, cap minus house, not the catch-up room late in a quarter) and charges with what fits.
+- "EV full" only while the Alfen offers current (state B2), after a 5 min wake-up grace and 10 min without power (was 2 min in any state). Re-tested every hour; an EV mode change clears it.
+
+## v4.12.0 — 12 Dec
+- EV switches automatically between 1 and 3 phases (Alfen register 1215, live-tested 12 Dec: 3→1 ±70 s pause, 1→3 ±15 s). 1 phase charges from PV surplus from 1.4 kW instead of 4.2 kW (PV surplus mode and SMART between planned quarters). The test card got an "automatic on/off" switch.
+- SMART EV also charges from PV surplus between its planned quarters.
+- Peak guard: no battery top-up at the end of a quarter that is already over budget (8 Dec 03:15: 8.23 kW).
+- PV forecast corrected during the day (measured vs. expected) and planned with a learned cautious margin (the yield reached 3 days out of 4).
+- Heat pump: pre-heating ("more") only when the price rises ≥ 20 % within 8 h, flow temperature then max 34 °C; legionella waits a day when tomorrow afternoon is clearly sunnier.
+- evcc: daily keep-alive read of the car so the API token does not expire; alert in the EMS status when it fails.
+
+## D2 v16 — 11 Dec
+- Page "Financieel & analyse": Financial first, "Momentwaarden" always at the bottom (masonry v16).
+- Heat-pump day-plan strip: planned hot-water runs in their own colour (same colours as the state chart).
+
+## Tools — 11 Dec
+- [`tools/sbsdump`](../tools/sbsdump/): network capture of the SMA battery around a Modbus fault. It found the cause of the Modbus time-outs of 6–11 Dec: an SMA web page left open in a browser.
+
 ## v4.10.8 — 6 Dec
 - New Dashboard 2.0 page "Test" with an Alfen 1/3-phase test card: read register 1215, switch to 1 or 3 phases, live EV and grid current per phase, and a log. The physical phase count (phases with EV current > 2 A while the car draws > 500 W) is shown next to the register value, because the register alone is not proof.
 - Every action, write acknowledgement, read-back confirmation and a 5 s sample for 10 minutes go to `ems_logs/alfen/alfen_fasetest_<date>.jsonl`.

@@ -87,15 +87,15 @@
   <div class="row dim" v-if="!d?.heat?.active && d?.cfg?.heatEms">Actief zodra modus EMS en verbinding OK.</div>
   <div class="cop" v-if="d?.heat?.plan">
     <div class="ctitle">Dagplan komende 24 u
-      <span class="lg"><i style="background:#a9cdf5"></i>laag (FTC schakelt zelf) <i style="background:#257de0"></i>minimum vermogen <i style="background:#0b3f86"></i>meer warmte <i style="background:#6a4ce2"></i>bureau-uren</span></div>
+      <span class="lg"><i style="background:#f8c4a4"></i>laag (FTC schakelt zelf) <i style="background:#f47230"></i>minimum vermogen <i style="background:#a8420f"></i>meer warmte <i style="background:#6a4ce2"></i>warm water <i style="background:#37474f;height:3px;vertical-align:2px"></i>bureau-uren</span></div>
     <svg viewBox="0 0 300 66">
       <line class="ax" x1="20" y1="42" x2="300" y2="42"></line>
       <text x="0" :y="(pT(pRange()?.[1]) + 3)">{{ n(pRange()?.[1]) }}</text><text x="0" :y="(pT(pRange()?.[0]) + 3)">{{ n(pRange()?.[0]) }}</text>
       <polyline class="ln" stroke="#ec4647" :points="(pLine())"></polyline>
       <g v-for="(x, $index) in (d?.heat?.plan?.strip || [])" :key="$index">
-        <rect :x="(cx($index) + 0.5)" y="44" width="4.8" height="11" rx="1" :fill="(actCol(x?.[1]))"></rect>
-        <rect v-if="x?.[4]" :x="(cx($index))" y="56.5" width="5.8" height="2" fill="#6a4ce2"></rect>
-        <rect class="hit" :x="(cx($index))" y="0" width="5.8" height="60"><title>{{ x?.[0] }}: {{ actTxt(x?.[1]) }} · kamer ±{{ n(x?.[2]) }} °C · {{ n(x?.[3]) }} kWh</title></rect>
+        <rect :x="(cx($index) + 0.5)" y="44" width="4.8" height="11" rx="1" :fill="(dhwAt($index) ? '#6a4ce2' : actCol(x?.[1]))"></rect>
+        <rect v-if="x?.[4]" :x="(cx($index))" y="56.5" width="5.8" height="2" fill="#37474f"></rect>
+        <rect class="hit" :x="(cx($index))" y="0" width="5.8" height="60"><title>{{ x?.[0] }}: {{ dhwAt($index) ? dhwTxt($index) + ' · ' : '' }}{{ actTxt(x?.[1]) }} · kamer ±{{ n(x?.[2]) }} °C · {{ n(x?.[3]) }} kWh</title></rect>
         <text v-if="$index % 6 === 0" :x="(cx($index))" y="66">{{ x?.[0] }}</text>
       </g>
     </svg>
@@ -387,7 +387,45 @@ export default {
         return w && w.on ? scope.n(w.aim) + ' °C ' + w.from + '–' + w.to : 'vandaag geen';
     };
     // ---- day plan strip ----
-    scope.actCol = function (a) { return ['#e6e6e6', '#a9cdf5', '#257de0', '#0b3f86'][a] || '#e6e6e6'; };
+    scope.actCol = function (a) { return ['#e6e6e6', '#f8c4a4', '#f47230', '#a8420f'][a] || '#e6e6e6'; };   // v16: colours of the "toestand" chart
+    // v16: planned hot-water runs on the strip (cells = half hours from floor(plan.ts) on)
+    scope.dhwMap = function () {
+        var d = scope.d, pl = d && d.heat && d.heat.plan, strip = (pl && pl.strip) || [];
+        var plans = (d && d.plans) || [];
+        var key = (pl && pl.ts) + '|' + strip.length + '|' + JSON.stringify(plans) + '|' + (d && d.run ? d.run.reason : '');
+        if (scope._dhw && scope._dhw.k === key) return scope._dhw.v;
+        var v = strip.map(function () { return null; });
+        var SL = 1800000, DAY = 86400000;
+        var t0 = pl && pl.ts ? Math.floor(pl.ts / SL) * SL : null;
+        var hmTs = function (base, s) {
+            var p = String(s || '').split(':'); if (p.length < 2) return null;
+            var x = new Date(base); x.setHours(Number(p[0]), Number(p[1]), 0, 0); return x.getTime();
+        };
+        if (t0 !== null) {
+            plans.forEach(function (p) {
+                if (!p || p.status !== 'gepland' || !p.key || !p.start || !p.end || !p.dl) return;
+                var k = String(p.key).slice(0, 10).split('-');
+                if (k.length !== 3) return;
+                var dl = hmTs(new Date(Number(k[0]), Number(k[1]) - 1, Number(k[2])).getTime(), p.dl);
+                if (dl === null) return;
+                var s = hmTs(dl, p.start), e = hmTs(dl, p.end);
+                if (s === null || e === null) return;
+                if (s > dl) s -= DAY;
+                if (e > dl) e -= DAY;
+                if (e <= s) e += DAY;
+                var txt = 'warm water ' + p.start + '–' + p.end + (p.legio ? ' (legionella)' : '');
+                for (var i = 0; i < v.length; i++) {
+                    var cs = t0 + i * SL;
+                    if (cs < e && cs + SL > s) v[i] = txt;
+                }
+            });
+            if (d.run && v.length && !v[0]) v[0] = 'warm water bezig';
+        }
+        scope._dhw = { k: key, v: v };
+        return v;
+    };
+    scope.dhwAt = function (i) { return !!scope.dhwMap()[i]; };
+    scope.dhwTxt = function (i) { return scope.dhwMap()[i] || ''; };
     scope.actTxt = function (a) { return ['uit', 'laag (FTC schakelt zelf)', 'minimum vermogen', 'meer warmte'][a] || '–'; };
     scope.pRange = function () {
         var s = (scope.d && scope.d.heat.plan && scope.d.heat.plan.strip) || [], lo = 99, hi = -99;
@@ -509,4 +547,3 @@ export default {
 .t-wp-ui .wp .xpban b {font-size:13px}
 .t-wp-ui .wp .xpban .xpskip {margin-top:4px;font-weight:bold;background:rgba(0,0,0,.18);border-radius:3px;padding:3px 6px}
 </style>
-

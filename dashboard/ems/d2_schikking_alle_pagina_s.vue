@@ -7,9 +7,10 @@ export default {
         // as tall as its content; the next group moves up into free space (like the old dashboard).
         // Works on the page grid of Dashboard 2.0: rows of 4 px, every group spans ceil(height / 4) rows.
         (function () {
-            if (window.__d2masonry) return;
-            window.__d2masonry = true;
+            if (window.__d2masonry === 'v16') return;   // v16: an older version in an open tab may keep running; it only sets the same row spans
+            window.__d2masonry = 'v16';
             const ROW = 4;
+            const BOTTOM_IDS = ['nrdb-ui-group-d2g_0de36c095b0db19e'];   // Momentwaarden (Financieel & analyse)
             const apply = () => {
                 document.querySelectorAll('.nrdb-layout--grid').forEach(g => {
                     const gap = parseFloat(getComputedStyle(g).getPropertyValue('--group-gap')) || 10;
@@ -18,14 +19,29 @@ export default {
                     g.style.gridAutoFlow = 'row dense';
                     g.style.rowGap = '0px';
                     g.style.alignItems = 'start';
+                    const bottom = [];
                     [...g.children].forEach(c => {
                         if (!c.classList.contains('nrdb-ui-group')) return;
+                        // v16: groups marked d2-bottom go below every other group of the page
+                        if (c.classList.contains('d2-bottom') || BOTTOM_IDS.indexOf(c.id) >= 0) { bottom.push(c); c.style.gridRowStart = 'auto'; }
                         c.style.alignSelf = 'start';
                         c.style.margin = '0';
                         const h = c.getBoundingClientRect().height;
                         const span = Math.max(1, Math.ceil((h + gap) / ROW));
                         if (c.style.gridRowEnd !== 'span ' + span) c.style.gridRowEnd = 'span ' + span;
                     });
+                    if (bottom.length) {
+                        // the bottom groups are last in page order: the others are placed first, so their rows do not depend on them
+                        const top0 = g.getBoundingClientRect().top + (parseFloat(getComputedStyle(g).paddingTop) || 0);
+                        let end = 1;
+                        [...g.children].forEach(c => {
+                            if (!c.classList.contains('nrdb-ui-group') || bottom.indexOf(c) >= 0) return;
+                            const r = c.getBoundingClientRect();
+                            if (r.height <= 0) return;
+                            end = Math.max(end, Math.round((r.top - top0) / ROW) + 1 + Math.ceil((r.height + gap) / ROW));
+                        });
+                        bottom.forEach(c => { c.style.gridRowStart = String(end); });
+                    }
                 });
             };
             let pending = false;
@@ -42,4 +58,3 @@ export default {
     }
 };
 </script>
-

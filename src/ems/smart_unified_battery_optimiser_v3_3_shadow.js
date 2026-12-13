@@ -381,6 +381,42 @@ const correction=Array.from({length:96},(_,i)=>{
 });
 const pv=[rawTodayPv?rawTodayPv.map((w,i)=>w*correction[i]):null,
     rawTomorrowPv?rawTomorrowPv.map((w,i)=>w*correction[i]):null];
+// v4.12.0 PV forecast correction, learned from own measurements (user 12/12: no extra account).
+// 1. Cautious margin: daily ratio measured PV / planned PV (the corrected forecast of the evening before);
+//    from 7 days on, the 25th percentile of the last 30 ratios (the yield reached on 3 out of 4 days,
+//    never above 1) scales tomorrow and the not-yet-measured part of today.
+// 2. Intraday: today's measured PV so far vs the forecast so far, weighed by the expected energy so far
+//    (full weight from 3 kWh), scales the rest of today. Curtailed minutes (PV limit < 10 kW) are skipped.
+const PVC_KEY = 'smart_pv_correction_v1', PVC_STORE = 'file';
+const pvc = flow.get(PVC_KEY, PVC_STORE) || { version: 1, ratios: [], planned: {}, learnedDay: null };
+const pvcQNow = Math.floor((now - midnight(0).getTime()) / QMS);
+const pvcToday = localKey(midnight(0)), pvcTomorrow = localKey(midnight(1));
+const pvcHist = (flow.get('ems_history_24h') || []).filter(r => r && finite(r.ts) && r.ts >= midnight(0).getTime() && r.ts <= now);
+const pvcCurtailed = pvcHist.some(r => finite(r.solar_limit_kw) && r.solar_limit_kw < 9.9 && finite(r.pv_kw) && r.pv_kw > 0.2);
+const pvcActualKwh = pvcHist.reduce((a, r) => a + Math.max(0, Number(r.pv_kw) || 0) / 60, 0);
+// remember the corrected forecast for tomorrow (last value before midnight = what the night plan used)
+if (pv[1] && new Date(now).getHours() >= 18) pvc.planned[pvcTomorrow] = Math.round(pv[1].reduce((a, w) => a + w * 0.25 / 1000, 0) * 100) / 100;
+// learn today's ratio once, after 21:00 (PV done), when the planned value exists and nothing was curtailed
+if (new Date(now).getHours() >= 21 && pvc.learnedDay !== pvcToday && finite(pvc.planned[pvcToday]) && pvc.planned[pvcToday] >= 1 &&
+    pvcHist.length >= 600 && !pvcCurtailed) {
+    pvc.ratios.push({ d: pvcToday, r: Math.round(pvcActualKwh / pvc.planned[pvcToday] * 1000) / 1000, fc: pvc.planned[pvcToday], act: Math.round(pvcActualKwh * 100) / 100 });
+    pvc.ratios = pvc.ratios.slice(-30); pvc.learnedDay = pvcToday;
+}
+for (const k of Object.keys(pvc.planned)) if (k < localKey(midnight(-3))) delete pvc.planned[k];
+const pvcR = pvc.ratios.map(x => x.r).filter(finite).sort((a, b) => a - b);
+const pvcPess = pvcR.length >= 7 ? Math.max(0.3, Math.min(1, pvcR[Math.floor(0.25 * (pvcR.length - 1))])) : 1;
+let pvcFcSoFar = 0;
+if (pv[0]) for (let q = 0; q < Math.min(96, pvcQNow); q++) pvcFcSoFar += pv[0][q] * 0.25 / 1000;
+const pvcW = !pvcCurtailed && pvcFcSoFar >= 0.5 && pvcHist.length >= 30 ? Math.min(1, pvcFcSoFar / 3) : 0;
+const pvcIntra = pvcW > 0 ? Math.max(0.2, Math.min(1.5, pvcActualKwh / pvcFcSoFar)) : null;
+const pvcFToday = pvcW > 0 ? (1 - pvcW) * pvcPess + pvcW * pvcIntra : pvcPess;
+if (pv[0]) pv[0] = pv[0].map((w, q) => q >= pvcQNow ? w * pvcFToday : w);
+if (pv[1]) pv[1] = pv[1].map(w => w * pvcPess);
+pvc.last = { ts: now, pess: Math.round(pvcPess * 100) / 100, intra: pvcIntra === null ? null : Math.round(pvcIntra * 100) / 100,
+    weight: Math.round(pvcW * 100) / 100, today: Math.round(pvcFToday * 100) / 100, days: pvcR.length,
+    actualTodayKwh: Math.round(pvcActualKwh * 100) / 100, forecastSoFarKwh: Math.round(pvcFcSoFar * 100) / 100, curtailed: pvcCurtailed };
+flow.set(PVC_KEY, pvc, PVC_STORE);
+
 const connected=flow.get('EV_Connected')===true;
 const evPtime=Number(flow.get('alfen_actual_power_last_good'));
 const evItime=Number(flow.get('alfen_actual_current_last_good'));
@@ -390,7 +426,10 @@ const evW=connected&&evPFresh?Math.max(0,Number(flow.get('Actual_P_EV'))||0):0;
 const evReqKW=connected?Math.max(0,Number(flow.get('ems_ev_kw_target'))||0):0;
 const evActive=connected&&(evW>100||evReqKW>0);
 const evI1=connected&&evIFresh?Math.max(0,Number(flow.get('Actual_I1_EV'))||0):0;
-const assumeEvI1=evActive?Math.max(evI1,evReqKW*1000/(Math.sqrt(3)*400)):0;
+// v4.12.0: on 1 phase (Alfen register 1215 = 1) the whole EV current is on L1
+const evPhSt=flow.get('alfen_phases_v1')||{};
+const evOnePhase=evPhSt.reg===1&&Number(evPhSt.ts)>0&&now-Number(evPhSt.ts)<90000;
+const assumeEvI1=evActive?Math.max(evI1,evReqKW*1000/(evOnePhase?230:Math.sqrt(3)*400)):0;
 const v1raw=Number(flow.get('U1'));
 const voltageL1=finite(v1raw)&&v1raw>0?clamp(v1raw,210,250):230;
 const homeTs=Number(flow.get('home_calculation_last_ts'));
@@ -1481,6 +1520,7 @@ const diagnostic={
     forecastHomeKwh:r2(slots.reduce((a,x)=>a+x.homeKwh,0)),
     forecastEvKwh:r2(slots.reduce((a,x)=>a+x.evKwh,0)),
     forecastPvKwh:r2(slots.reduce((a,x)=>a+x.pvKwh,0)),
+    pvCorrection:pvc.last,
     plannedGridChargeKwh:r2(chargeGrid),plannedPvChargeKwh:r2(chargePv),
     plannedDischargeToHomeKwh:r2(discharge),plannedPvExportKwh:r2(exportPv),
     plannedPvCurtailKwh:r2(curtailPv),expectedEndSoc:r2(state*STEP/BATTERY_KWH*100),
@@ -1597,4 +1637,3 @@ node.status({fill:forecastMissing.length?'yellow':'green',shape:'dot',
 msg.payload=diagnostic;
 return msg;
 })();
-

@@ -42,6 +42,7 @@ const CFG_DEFAULT = {
     legioHoldMin: 60, legioHoldMinTemp: 54, legioMinDays: 6, legioForceDays: 8, legioWarnDays: 10,
     legioPlateauMin: 25,    // tank no longer rising for 25 min below 55 °C: stop, try again another day
     legioWarmerK: 2,        // skip today when tomorrow's afternoon is this much warmer (before day 8)
+    legioSunKwh: 3,         // v4.12.0: ... or when tomorrow 11-16 h has >= 3 kWh more PV (and >= 1.5x) than today
     legioSocMargin: 10,     // peak guard: postpone (before day 8) when SoC < reserve need - this
     i1MaxStart: 25,         // do not START a run above this L1 current (A)
     refill: { on: false, below: 35, hours: 48, until: null },   // v4.5: reheat at once when the tank drops below 'below' (guests)
@@ -75,6 +76,10 @@ const CFG_DEFAULT = {
     bandUpK: 0.7,           // ... and rise this far above it (storing heat in cheap/mild hours)
     startCost: 0.10,        // EUR per compressor start (start-up losses ~0.35 kWh, log 26/11) in the plan
     boostFactor: 1.35,      // 'more heat' action: this x the minimum output
+    // v4.12.0 (user 12/12, COP 6-11/12: 'more' 2.53 vs 'minimum' 3.05 below 4 °C outside):
+    // 'more' only when a half hour within moreLookH hours costs >= (1 + moreMinRise) x now,
+    // and its flow setpoint is capped at moreFlowMax.
+    moreMinRise: 0.2, moreLookH: 8, moreFlowMax: 34,
     lowFactor: 0.7,         // 'low' action: average output below the minimum -> the FTC switches on/off itself
     cycleFlowK: 2,          // ... the flow then swings between setpoint and setpoint + 4 K (average + 2 K)
     hzMax: 75,              // above this compressor frequency the setpoint is not raised further
@@ -256,6 +261,12 @@ function aftTemp(dl) {                       // mean forecast 12-16 h of the aft
     for (let h = 12; h <= 16; h++) { const f = fcAt(at(dl, h, 0)); if (f !== null) { s += f; k++; } }
     return k >= 3 ? s / k : null;
 }
+function aftPv(dl) {                         // v4.12.0: forecast PV (kWh) 11-16 h on the day of dl
+    const p = ems.pvDay;
+    if (!p || !p.days) return null;
+    const v = p.days[dkey(dl)];
+    return typeof v === 'number' && isFinite(v) ? v : null;
+}
 function legioDueFor(dl) {
     if (!cfg.legionella) return false;
     const d = legioDays(dl);
@@ -263,6 +274,9 @@ function legioDueFor(dl) {
     if (d >= cfg.legioForceDays - 0.5) return true;
     const a = aftTemp(dl), b = aftTemp(dl + DAY);
     if (a !== null && b !== null && b >= a + cfg.legioWarmerK) return false;   // tomorrow clearly warmer
+    // v4.12.0: tomorrow clearly sunnier (PV 11-16 h from the forecast; bridge 'pvDay')
+    const pa = aftPv(dl), pb = aftPv(dl + DAY);
+    if (pa !== null && pb !== null && pb >= pa + cfg.legioSunKwh && pb >= 1.5 * pa) return false;
     return true;
 }
 function legioDue() { return legioDueFor(at(NOW, cfg.afternoon.deadline, 0)); }
@@ -940,6 +954,13 @@ function dayPlan(T0, wasOn) {
         steps.push({ ts: ts, to: to, price: pr, lo: b.lo, hi: b.hi, t: b.t, office: b.office });
         loMin = Math.min(loMin, b.lo); hiMax = Math.max(hiMax, b.hi);
     }
+    // v4.12.0: 'more heat' (a = 3) only to pre-heat for a clearly more expensive half hour later
+    const lookN = Math.max(1, Math.round(cfg.moreLookH * 2));
+    for (let k = 0; k < N; k++) {
+        let mx = -Infinity;
+        for (let j = k + 1; j <= Math.min(N - 1, k + lookN); j++) mx = Math.max(mx, steps[j].price);
+        steps[k].moreOk = steps[k].price > 0 ? mx >= steps[k].price * (1 + cfg.moreMinRise) : mx > steps[k].price;
+    }
     const step = 0.05, lo = Math.min(loMin, T0) - 0.6, hi = Math.max(hiMax, T0) + 0.6;
     const G = Math.round((hi - lo) / step) + 1;
     const idx = T => Math.max(0, Math.min(G - 1, Math.round((T - lo) / step)));
@@ -971,6 +992,7 @@ function dayPlan(T0, wasOn) {
                 const T = lo + g * step;
                 let best = Infinity, ba = 0;
                 for (let a = 0; a < A; a++) {
+                    if (a === 3 && !s.moreOk) continue;              // v4.12.0
                     const T2 = next(T, Qs[a], s.to);
                     let c = elec(Qs[a], T, s.to) * s.price / 100;
                     if (a && !prev) c += cfg.startCost;
@@ -1038,6 +1060,8 @@ if (planOn) {
     if (troom !== null && troom >= bandNow.hi + 0.5) dayAct = 0;
     if (dayAct === 0) dayBlock = true;
     else heatTarget = Math.min(cfg.flowMax, Math.max(cfg.flowMin, Math.round((flowForQ(QS()[dayAct], trEst) - (dayAct === 1 ? cfg.cycleFlowK : 0)) * 2) / 2));
+    // v4.12.0: 'more heat' never above moreFlowMax (COP drops fast with the flow temperature)
+    if (dayAct === 3 && heatTarget !== null) heatTarget = Math.min(heatTarget, Math.max(cfg.flowMin, cfg.moreFlowMax));
     // learn the thermal mass from long 'off' stretches
     if (dayAct === 0 && H_.toutAvg !== null) {
         DP.lrn = DP.lrn || { ts: NOW, T: troom, sum: 0, n: 0 };
@@ -1401,4 +1425,3 @@ if (key !== context.get('dashKey') || NOW - (context.get('dashTs') || 0) > 60000
 node.status({ fill: linkOk ? 'green' : 'red', shape: 'dot',
     text: st.mode + ' · ' + (r ? 'warm water (' + r.reason + ')' : (planView[0] ? 'volgende ' + planView[0].start : '')) + ' · boiler ' + (tank === null ? '?' : tank) + ' °C' });
 return [{ topic: 'desired', payload: des }, dashMsg];
-

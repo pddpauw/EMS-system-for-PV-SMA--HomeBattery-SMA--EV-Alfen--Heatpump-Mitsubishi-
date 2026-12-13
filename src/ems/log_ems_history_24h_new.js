@@ -33,6 +33,16 @@ let point = {
     forecast_selected: !!plan.currentSelected,
     solar_probe_active: flow.get('solar_probe_active') === true
 };
+// v4.12.2: EV decision of the Engine (target kW/A, phases, why, peak limit, room, Alfen state)
+{
+    const d = flow.get('ems_ev_decision_v1');
+    if (d && d.v === 1 && Date.now() - Number(d.ts) < 60000) {
+        point.ev = { kw: d.kw, a: d.a, ph: d.ph, why: d.why, peak: d.peak, room: d.room, st: d.st };
+        if (d.full) point.ev.full = true;
+    }
+    const pg = flow.get('peak_guard_v1');
+    if (pg && pg.v === 1 && Date.now() - Number(pg.ts) < 60000) point.peak = String(pg.status || '');
+}
 
 let hist = flow.get('ems_history_24h') || [];
 if (!Array.isArray(hist)) hist = [];
@@ -85,4 +95,3 @@ msg.payload = {
 };
 
 return msg;
-

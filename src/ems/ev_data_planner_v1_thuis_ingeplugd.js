@@ -9,10 +9,14 @@
 //   gebruiken. usable=true alleen als de laadstand gelezen werd NA het insteken
 //   (dus nooit een waarde van laden elders) en jonger is dan 45 min.
 // - Stuurt niets aan.
+// - v4.12.0 keep-alive: ook zonder wagen 1x per dag (11-21 u) een lezing, zodat het
+//   Mercedes-token van evcc niet verloopt. Mislukt: opnieuw na 2 u (max 3x per dag).
+//   Zo'n lezing telt NOOIT als laadstand thuis (usable blijft gekoppeld aan het insteken).
 // =====================================================================
 const now = Date.now();
 const ALFEN_MAX_AGE_MS = 60000, FIRST_DELAY_MS = 15000, PERIOD_MS = 15 * 60000;
 const RETRY_MS = 2 * 60000, MAX_FAST_RETRIES = 3, USABLE_MAX_AGE_MS = 45 * 60000, RUN_MAX_MS = 150000;
+const KEEPALIVE_AGE_MS = 20 * 3600000, KEEPALIVE_RETRY_MS = 2 * 3600000, KEEPALIVE_MAX_PER_DAY = 3;
 
 const alfenTs = Number(flow.get('smart_ev_state_last_good_ts')) || 0;
 const alfenFresh = alfenTs > 0 && now >= alfenTs && now - alfenTs <= ALFEN_MAX_AGE_MS;
@@ -40,6 +44,19 @@ const usable = !!(successSincePlug && socAge <= USABLE_MAX_AGE_MS && Number.isFi
 let out = null;
 const run = flow.get('ev_api_run');
 const running = run && Number.isFinite(run.ts) && now - run.ts < RUN_MAX_MS;
+// v4.12.0 keep-alive (not plugged in at home): one read per day keeps the evcc token alive
+const ka = context.get('ka') || { day: null, tries: 0, lastTs: 0 };
+const hourNow = new Date(now).getHours(), dayNow = new Date(now).toDateString();
+if (ka.day !== dayNow) { ka.day = dayNow; ka.tries = 0; }
+const lastOk = Number(st.lastSuccessTs) || 0;
+if (!connected && !running && hourNow >= 11 && hourNow < 21 && now - lastOk >= KEEPALIVE_AGE_MS &&
+    ka.tries < KEEPALIVE_MAX_PER_DAY && now - ka.lastTs >= KEEPALIVE_RETRY_MS) {
+    ka.tries++; ka.lastTs = now;
+    flow.set('ev_api_run', { ts: now, reason: 'KEEPALIVE' });
+    context.set('ka', ka);
+    return { payload: now, topic: 'ev_api_read' };
+}
+context.set('ka', ka);
 if (connected && !running) {
     let due;
     if (!attemptSincePlug) due = plugTs + FIRST_DELAY_MS;
@@ -67,4 +84,3 @@ node.status(!alfenFresh ? { fill: 'grey', shape: 'ring', text: 'Alfen-status onb
         usable ? { fill: 'green', shape: 'dot', text: 'thuis · ' + st.socPct + '% (' + Math.round(socAge / 60000) + ' min)' } :
             { fill: 'yellow', shape: 'ring', text: running ? 'lezing loopt…' : 'ingeplugd, wacht op laadstand' });
 return out;
-
