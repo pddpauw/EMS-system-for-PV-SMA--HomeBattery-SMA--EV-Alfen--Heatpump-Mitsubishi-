@@ -96,7 +96,7 @@ if (msg && msg._ems_batt_write) {
 }
 
 /*
-## EMS DECISION TREE — v4.9.1 (2 Dec 2026)
+## EMS DECISION TREE — v4.12.2 (13 Dec 2026)
 
 Why this block: so we keep knowing WHY the EMS does something. Every rule
 below names the reason (user rule, measurement, incident) behind it. When a
@@ -126,7 +126,17 @@ The Engine runs every 5 s and decides, in this order:
 - Phase current > 38 A: EV stopped + 5 min cooldown. > 35 A: EV -1 kW/cycle.
 - Moving averages (grid 2, battery 2, home 3 samples) against oscillation.
 
-### 2. EV (Alfen, 4.2-11 kW, 3-phase)
+### 2. EV (Alfen, 4.2-11 kW 3-phase, 1.4-3.6 kW 1-phase on L1)
+- v4.12.0 phases (live test 12/12: 3->1 ~70 s pause, 1->3 ~15 s, no reboot): register 1215 via
+  'Alfen fasen' (aft_fn). 1 phase for Solar EV and SMART EV PV surplus, surplus 1.6-4.2 kW for
+  2 min, grid L1 <= 25 A; back to 3 when surplus >= 4.8 kW for 3 min or immediately when the mode
+  needs power (Manual, negative price). >= 10 min between switches, max 6 per connection; L1 safety
+  revert (> 31 A) blocks 1 phase for 30 min. Current setpoint and all L1 calculations use the
+  actual phase count (EV_DIV).
+- v4.12.2 (13/12 06:00-07:30: heating 4-7 kW left 1-4 kW, EV paused 1.5 h): also 1 phase for grid
+  charging (PRIJS, SMART planned quarter) when the peak room (cap - 0.3 kW - house, previous cycle)
+  is 1.7-4.5 kW for 2 min; back to 3 at once when the room is >= 5.0 kW. Same L1/dwell/max rules.
+- v4.12.0 SMART EV: between planned quarters it also charges from PV surplus (ev_smart_pv).
 - Alfen Modbus: ~1x/day the Alfen drops the TCP session; the watchdog forces a
   reconnect with an emptied queue after 25 s without a valid state (v4.6.2,
   was 60 s), at most once per 60 s.
@@ -138,7 +148,9 @@ The Engine runs every 5 s and decides, in this order:
   charge, the car must be ready), PRIJS (charge while price <= threshold),
   Solar (PV surplus, start 4.6 kW / keep 3.8 kW, gradual ramps), WINTER
   cheap-price minimum. Negative all-in price: maximum power (paid to consume).
-- EV full: requested >= 2 min but < 300 W measured -> full for this connection.
+- EV full (v4.12.1): only while the Alfen offers current (state B2, fresh, no phase switch), after
+  5 min wake-up grace, then 10 min < 300 W (was 2 min in any state: a car paused 1.5 h needs
+  minutes to wake). Re-tested every hour; an EV mode/kW change or unplugging clears it.
 
 ### 3. Peak guard — capacity tariff (v4.6.0)
 Why: Fluvius bills the highest quarter-hour average import of each month
@@ -147,7 +159,8 @@ VAT = EUR 4.36/kW/month). Logs 25-28/11: EV 10.6 kW + heat pump -> 21 kW;
 hot water at 110 Hz -> 12 kW. User 28/11: limit to 8 kW.
 - Quarter budget: allowed power now = cap - 0.3 kW + (energy ahead of the
   target pace) / max(5 min, time left). The 5-min floor keeps the loop
-  stable at the end of the quarter (devices react in 10-30 s).
+  stable at the end of the quarter (devices react in 10-30 s). v4.12.0:
+  battery grid charging uses the real time left when the quarter is behind.
 - Effective cap = the cap (8 kW), always (v4.9.1, user 2/12). Before, the
   month peak raised the cap: one unguarded EV quarter on 1/12 ratcheted
   December to 12 kW and the guard let later peaks up to 12 kW through.
@@ -162,7 +175,10 @@ hot water at 110 Hz -> 12 kW. User 28/11: limit to 8 kW.
   c. space heating pauses (house/heat-pump excess or critical EV) after
      1 min over budget: min 10, max 45 min, then 30 min free; via global
      'peak_guard_v1'.hpPause -> heat-pump planner blocks heating, never DHW;
-  d. EV throttled (>= 4.2 kW) or paused; resumes when 4.6 kW fits for 1 min;
+  d. EV throttled (>= EV minimum) or paused; resumes when the lasting room (min(allowed, cap -
+     0.3 kW) - house, not the late-quarter catch-up) is >= 4.6 kW (1 phase: 1.9 kW) for 1 min.
+     v4.12.1: a paused EV is not re-paused every cycle (before, PRIJS/SMART asking 11 kW never
+     resumed after a hot-water pause: 13/12 03:50 - mode change);
   e. hot water (heat pump ~12.6 kW at 98 Hz, log 29/11; not limitable via
      CN105): runs as long as the quarter allows (energy so far + running
      until the FTC stops [learned, start 120 s; battery = what it delivers now
@@ -221,7 +237,8 @@ for diagnostics but only act in LEGACY (no mode chosen).
 ### 6. Heat pump (Warmtepomp tab, own planner every 15 s)
 - Hot water: morning job (ready 05:00) and afternoon job (ready 17:00) in
   the cheapest quarters by price x COP; Eco/Normal by outside temperature;
-  PV boost; weekly legionella. Never paused by the peak guard.
+  PV boost; weekly legionella (v4.12.0: day 6-8 picked on tomorrow's sun and warmth).
+  May pause for the rest of a quarter when the peak guard needs it (v4.6.2).
 - Heating (flow temperature by Node-RED): day plan on price x COP x heat
   need within a room band; soft start (setpoint <= flow + 3 K) and a 75 Hz
   guard against 110 Hz runs; fewer starts at minimum frequency.
@@ -321,8 +338,15 @@ const HOME_AVG_N = 3;
 const GRID_AVG_N = 2;
 const BATT_AVG_N = 2;
 
-const EV_MIN_KW = 4.2;
-const EV_MAX_KW = 11;
+// v4.12.0 Alfen 1/3-phase: register 1215 is read by 'Alfen fasen' (aft_fn) -> flow 'alfen_phases_v1'.
+// 1 phase (on L1, the battery phase): 6-16 A x 230 V = 1.4-3.6 kW; 3 phases: 4.2-11 kW.
+// Unknown / stale register -> assume 3 phases (a 3-phase current on a 1-phase charger is LESS power: safe).
+const EV_PH_STATE = flow.get('alfen_phases_v1') || {};
+const EV_PH_FRESH = Number(EV_PH_STATE.ts) > 0 && Date.now() - Number(EV_PH_STATE.ts) < 90000;
+const EV_PH = EV_PH_FRESH && EV_PH_STATE.reg === 1 ? 1 : 3;
+const EV_DIV = EV_PH === 1 ? 230 : Math.sqrt(3) * 400;   // W per A (total EV power per ampere setpoint)
+const EV_MIN_KW = EV_PH === 1 ? 1.4 : 4.2;
+const EV_MAX_KW = EV_PH === 1 ? 3.6 : 11;
 
 /*
  * Solar EV may intentionally maintain a small grid-import margin
@@ -342,7 +366,10 @@ const SOLAR_PROBE_INTERVAL_MS = 30 * 60 * 1000;
 const SOLAR_PROBE_DURATION_MS = 5 * 60 * 1000;
 const EV_SUCCESS_W = 4000;
 const EV_SUCCESS_DURATION_MS = 2 * 60 * 1000;
-const EV_FULL_NO_POWER_MS = 2 * 60 * 1000;
+const EV_FULL_NO_POWER_MS = 10 * 60 * 1000;     // v4.12.1: was 2 min
+const EV_FULL_WAKE_GRACE_MS = 5 * 60 * 1000;    // v4.12.1: car may need minutes to wake after a pause
+const EV_FULL_RETRY_MS = 60 * 60 * 1000;        // v4.12.1: 'full' is re-tested every hour
+const EV_FULL_STATE_MAX_AGE_MS = 60 * 1000;
 const EV_FULL_POWER_THRESHOLD_W = 300;
 
 const BATTERY_CAPACITY_KWH = 16;
@@ -679,12 +706,43 @@ let evChargingRequested =
     s.ev_enabled &&
     previousEvTargetKw >= EV_MIN_KW;
 
+// v4.12.1 EV-full detection (13/12: a Mercedes that was paused 1.5 h by the
+// peak guard / battery charging did not wake within 2 min -> marked 'full'
+// until reconnect, and Manual could not override it).
+//  * counts only while the Alfen really offers current: Mode-3 state B2
+//    (EVSE ready, car not taking), fresh state, no phase switch pending;
+//  * the request must have been on for >= 5 min first (wake-up grace);
+//  * 10 min without power -> full;
+//  * full is re-tested every hour, and any EV mode change (Manual/PRIJS/
+//    SMART/Zon/kW) clears it at once. Unplugging still clears it too.
+const evFullModeSig = [s.ev_enabled, s.ev_manual, s.ev_manual_kw, s.ev_price, s.ev_smart, s.ev_solar, s.ev_timer]
+    .map(v => String(v)).join('|');
+const evFullPrevSig = flow.get('EV_full_mode_sig');
+flow.set('EV_full_mode_sig', evFullModeSig);
+let evReqSince = n(flow.get('EV_full_req_since_ms'), 0);
+if (!evChargingRequested) evReqSince = 0;
+else if (!evReqSince) evReqSince = now;
+flow.set('EV_full_req_since_ms', evReqSince);
+const evFullSetTs = n(flow.get('EV_full_set_ts'), 0);
+const evStateCode = String(flow.get('smart_ev_state_code') || '');
+const evStateFresh = (now - n(flow.get('smart_ev_state_last_good_ts'), 0)) <= EV_FULL_STATE_MAX_AGE_MS;
+const evPhaseInfo = flow.get('alfen_phases_v1');
+const evPhaseBusy = !!(evPhaseInfo && evPhaseInfo.pending);
+let evFullClearReason = null;
+
 if (!connected) {
     evFullThisConnection = false;
     evFullNoPowerStart = 0;
 
     flow.set('EV_full_this_connection', false);
     flow.set('EV_full_no_power_start_ms', 0);
+    flow.set('EV_full_set_ts', 0);
+}
+else if (evFullThisConnection && evFullPrevSig !== undefined && evFullPrevSig !== evFullModeSig) {
+    evFullClearReason = 'MODE_CHANGE';
+}
+else if (evFullThisConnection && (!evFullSetTs || now - evFullSetTs >= EV_FULL_RETRY_MS)) {
+    evFullClearReason = 'HOURLY_RETRY';
 }
 else if (!evFullThisConnection && !alfenPowerFresh) {
     // Never declare the EV full based on missing/stale power data.
@@ -694,7 +752,9 @@ else if (!evFullThisConnection && !alfenPowerFresh) {
 else if (
     !evFullThisConnection &&
     evChargingRequested &&
-    Actual_P_EV < EV_FULL_POWER_THRESHOLD_W
+    Actual_P_EV < EV_FULL_POWER_THRESHOLD_W &&
+    evStateFresh && evStateCode === 'B2' && !evPhaseBusy &&
+    now - evReqSince >= EV_FULL_WAKE_GRACE_MS
 ) {
     if (!evFullNoPowerStart) {
         evFullNoPowerStart = now;
@@ -703,13 +763,27 @@ else if (
     else if (now - evFullNoPowerStart >= EV_FULL_NO_POWER_MS) {
         evFullThisConnection = true;
         flow.set('EV_full_this_connection', true);
+        flow.set('EV_full_set_ts', now);
         flow.set('solar_probe_active', false);
         flow.set('EV_success_timer_start', 0);
+        node.warn('EV appears full: no power for ' + Math.round(EV_FULL_NO_POWER_MS / 60000) +
+            ' min while the Alfen offered current (B2); re-test in 60 min');
     }
 }
-else if (!evFullThisConnection && Actual_P_EV >= EV_FULL_POWER_THRESHOLD_W) {
+else if (!evFullThisConnection) {
+    // charging, not requested, EVSE not offering (B1/C1), stale state or a
+    // phase switch: restart the no-power timer
     evFullNoPowerStart = 0;
     flow.set('EV_full_no_power_start_ms', 0);
+}
+if (evFullClearReason) {
+    evFullThisConnection = false;
+    evFullNoPowerStart = 0;
+    flow.set('EV_full_this_connection', false);
+    flow.set('EV_full_no_power_start_ms', 0);
+    flow.set('EV_full_set_ts', 0);
+    flow.set('EV_full_req_since_ms', 0);
+    flow.set('EV_full_last_clear_v1', { ts: now, reason: evFullClearReason });
 }
 
 let evAvailableForCharging =
@@ -2745,6 +2819,9 @@ let batteryEvSupportActive =
 // still apply. Solar, Timer and WINTER cheap-price charging are not used.
 const smartEvActive = evAvailableForCharging && s.ev_smart === true && !manualActive;
 let smartEvInfo = null;
+// v4.12.0: SMART EV also charges from PV surplus between (and on top of) the planned quarters
+// (setting ev_smart_pv, default on). Same start/keep thresholds and grid-import correction as Solar EV.
+let smartPvActive = false, smartPlanFresh = false, smartPlanCharge = false;
 if (smartEvActive) {
     const sp = flow.get('ev_smart_plan_v1');
     const spFresh = !!(sp && sp.version === 1 && Number.isFinite(sp.updatedTs) &&
@@ -2758,6 +2835,20 @@ if (smartEvActive) {
         reason.push('SMART EV: planned quarter (' + String(sp.state || '') + ')');
     } else {
         reason.push('SMART EV: waiting (' + String(sp.state || '') + ')');
+    }
+    smartPlanFresh = spFresh; smartPlanCharge = spFresh && sp.chargeNow === true;
+    if (spFresh && s.ev_smart_pv !== false && !homeBatteryDataStale && !fullAfnameNegative) {
+        const sPvKw = availableSolarForEV / 1000;
+        const prevKw = n(flow.get('ems_ev_kw_target'), 0);
+        const pvRunning = prevKw >= EV_MIN_KW || Actual_P_EV > 1000;
+        const pvStart = EV_PH === 1 ? 1.6 : 4.6, pvKeep = EV_PH === 1 ? 1.2 : 3.8;
+        if ((!pvRunning && sPvKw >= pvStart) || (pvRunning && sPvKw >= pvKeep)) {
+            const pvKw = clamp(sPvKw, EV_MIN_KW, EV_MAX_KW);
+            if (pvKw > kw) {
+                kw = pvKw; smartPvActive = !smartPlanCharge;
+                reason.push('SMART EV: PV surplus ' + sPvKw.toFixed(1) + ' kW (' + EV_PH + ' phase)');
+            }
+        }
     }
     if (fullAfnameNegative) kw = EV_MAX_KW; // paid to consume
     evKwReq = kw;
@@ -2791,8 +2882,9 @@ if (evAvailableForCharging && !smartEvActive) {
          * Require slightly more than the technical minimum before starting.
          * Once running, allow operation down to a slightly lower level.
          */
-        const SOLAR_EV_START_KW = 4.6;
-        const SOLAR_EV_KEEP_RUNNING_KW = 3.8;
+        // v4.12.0: on 1 phase the EV runs from 1.4 kW (start 1.6, keep 1.2)
+        const SOLAR_EV_START_KW = EV_PH === 1 ? 1.6 : 4.6;
+        const SOLAR_EV_KEEP_RUNNING_KW = EV_PH === 1 ? 1.2 : 3.8;
 
         let solarCandidateKw = 0;
 
@@ -2948,12 +3040,12 @@ if (evAvailableForCharging && !smartEvActive) {
  * The primary calculation uses PV minus home load.
  */
 let solarOnlyActive =
-    evAvailableForCharging &&
+    (evAvailableForCharging &&
     !smartEvActive &&
     s.ev_solar &&
     !hasManualOrTimer &&
     !fullAfnameNegative &&
-    !winterEvPriceActive;
+    !winterEvPriceActive) || smartPvActive;   // v4.12.0: SMART + PV surplus gets the same correction
 
 if (solarOnlyActive) {
     /*
@@ -3045,6 +3137,84 @@ else {
     flow.set("EV_overcurrent_cooldown_until", 0);
 }
 if (evKwReq > 0 && evKwReq < EV_MIN_KW) evKwReq = 0;
+
+// =====================================================================
+// v4.12.0 EV PHASE MANAGER (Alfen 1/3-phase) — decision tree §2
+// Decides the wanted phase count; 'Alfen fasen' (aft_fn) writes register 1215 and reads it back.
+// 1 phase only where it lets the EV charge on PV surplus that is too small for 3 phases:
+// Solar EV (PV-OVERSCHOT) and SMART EV between planned quarters. Every mode that needs
+// power (Manual, Price, SMART planned quarter, negative price, WINTER) wants 3 immediately.
+// =====================================================================
+const PHM_TO1_MS = 2 * 60000, PHM_TO3_MS = 3 * 60000, PHM_DWELL_MS = 10 * 60000;
+const PHM_MAX_SWITCHES = 6, PHM_L1_MAX_A = 25, PHM_SAFETY_BLOCK_MS = 30 * 60000;
+const PHM_TO1_MIN_KW = 1.6, PHM_TO1_MAX_KW = 4.2, PHM_TO3_KW = 4.8;
+const phm = flow.get('ev_phase_mgr_v1') || { since1: 0, since3: 0, lastReqTs: 0, lastWant: 3, switches: 0, l1Since: 0, blockUntil: 0 };
+const phAuto = EV_PH_FRESH && EV_PH_STATE.auto !== false;
+const phSurplusKw = homeBatteryDataStale ? 0 : availableSolarForEV / 1000;
+const phSolarMode = evAvailableForCharging && !smartEvActive && s.ev_solar === true && !hasManualOrTimer &&
+    !fullAfnameNegative && !winterEvPriceActive;
+const phSmartPvMode = smartEvActive && smartPlanFresh && !smartPlanCharge && s.ev_smart_pv !== false &&
+    !fullAfnameNegative;
+// v4.12.2 (user 13/12): also 1 phase when the grid must charge now (PRIJS, SMART planned quarter)
+// but the peak room (cap minus house, from the previous cycle) is too small for 3 phases and big
+// enough for 1 phase (13/12 06:00-07:30: heating 4-7 kW left 1-4 kW -> EV paused for 1.5 h).
+const PHM_ROOM_TO1_MIN_KW = 1.7, PHM_ROOM_TO1_MAX_KW = 4.5, PHM_ROOM_TO3_KW = 5.0;
+const phPg = flow.get('peak_guard_v1');
+const phPgFresh = !!(phPg && phPg.v === 1 && phPg.active === true && Number.isFinite(Number(phPg.ts)) &&
+    now - Number(phPg.ts) <= 20000 && Number.isFinite(Number(phPg.allowedW)) && Number.isFinite(Number(phPg.baseW)));
+const phRoomKw = phPgFresh
+    ? (Math.min(Number(phPg.allowedW), Number(phPg.effCapW || phPg.capW || 8000) - 300) - Number(phPg.baseW)) / 1000 : null;
+const phGridMode = !fullAfnameNegative &&
+    ((priceEvActive && priceKw > 0) || (smartEvActive && smartPlanFresh && smartPlanCharge));
+const phGridRoomMode = phGridMode && phPgFresh;
+const phEligible = phAuto && connected && (phSolarMode || phSmartPvMode || phGridRoomMode);
+const phL1A = n(flow.get('I1_Grid'), 99);
+// grid L1 > 31 A for 10 s on 1 phase -> back to 3 and no 1 phase for 30 min (also after a revert by aft_fn)
+phm.l1Since = EV_PH === 1 && phL1A > 31 ? (phm.l1Since || now) : 0;
+const phL1Trip = !!phm.l1Since && now - phm.l1Since >= 10000;
+if (phL1Trip) phm.blockUntil = now + PHM_SAFETY_BLOCK_MS;
+const phSafetyBlocked = now < (Number(phm.blockUntil) || 0) ||
+    (Number(EV_PH_STATE.safetyTs) > 0 && now - Number(EV_PH_STATE.safetyTs) < PHM_SAFETY_BLOCK_MS);
+if (!connected) { phm.switches = 0; phm.since1 = 0; phm.since3 = 0; }
+let phWant = EV_PH, phWhy = '';
+if (!phAuto) { phWant = null; phWhy = 'automatic phase switching off or register unknown'; }
+else if (!phEligible) {
+    phWant = 3; phm.since1 = 0; phm.since3 = 0;
+    phWhy = connected ? 'mode needs 3 phases' : 'no car';
+} else if (EV_PH === 3) {
+    const fits1 = (phGridRoomMode
+        ? phRoomKw >= PHM_ROOM_TO1_MIN_KW && phRoomKw < PHM_ROOM_TO1_MAX_KW
+        : phSurplusKw >= PHM_TO1_MIN_KW && phSurplusKw < PHM_TO1_MAX_KW) && phL1A <= PHM_L1_MAX_A && !phSafetyBlocked;
+    phm.since1 = fits1 ? (phm.since1 || now) : 0; phm.since3 = 0;
+    const ready = fits1 && now - phm.since1 >= PHM_TO1_MS && now - phm.lastReqTs >= PHM_DWELL_MS && phm.switches < PHM_MAX_SWITCHES;
+    phWant = ready ? 1 : 3;
+    phWhy = ready ? (phGridRoomMode ? 'peak room ' + phRoomKw.toFixed(1) + ' kW < 4.5 kW' : 'PV surplus ' + phSurplusKw.toFixed(1) + ' kW < 4.2 kW') :
+        fits1 ? 'waiting before 1 phase' : 'stays 3 phases';
+} else if (phGridRoomMode) {
+    // grid charging on 1 phase: back to 3 as soon as 3 phases fit again (like a mode change)
+    const roomBig = phRoomKw >= PHM_ROOM_TO3_KW;
+    phm.since3 = 0; phm.since1 = 0;
+    phWant = phL1Trip || roomBig ? 3 : 1;
+    phWhy = phL1Trip ? 'grid L1 ' + phL1A + ' A > 31 A' : roomBig ? 'peak room ' + phRoomKw.toFixed(1) + ' kW >= 5.0 kW' : 'peak room ' + phRoomKw.toFixed(1) + ' kW on 1 phase';
+} else {
+    const needs3 = phSurplusKw >= PHM_TO3_KW;
+    phm.since3 = needs3 ? (phm.since3 || now) : 0; phm.since1 = 0;
+    const ready = phL1Trip || (needs3 && now - phm.since3 >= PHM_TO3_MS && now - phm.lastReqTs >= PHM_DWELL_MS);
+    phWant = ready ? 3 : 1;
+    phWhy = phL1Trip ? 'grid L1 ' + phL1A + ' A > 31 A' : ready ? 'PV surplus ' + phSurplusKw.toFixed(1) + ' kW >= 4.8 kW' : 'PV surplus on 1 phase';
+}
+if (phWant !== null && phWant !== EV_PH && phm.lastWant !== phWant) {
+    phm.lastReqTs = now; phm.switches++;
+    reason.push('EV phases: ' + EV_PH + ' -> ' + phWant + ' (' + phWhy + ')');
+}
+if (phWant !== null) phm.lastWant = phWant;
+flow.set('ev_phase_mgr_v1', phm);
+flow.set('ev_phase_request_v1', {
+    version: 1, ts: now, want: phWant, current: EV_PH, reason: phWhy, eligible: phEligible,
+    surplusKw: Math.round(phSurplusKw * 10) / 10, switches: phm.switches,
+    gridRoomMode: phGridRoomMode, roomKw: phRoomKw === null ? null : Math.round(phRoomKw * 10) / 10
+});
+if (EV_PH === 1 && connected) reason.push('EV on 1 phase (' + EV_MIN_KW + '-' + EV_MAX_KW + ' kW)');
 
 // =====================================================================
 // v4.6.0 PEAK GUARD (capaciteitstarief) — decision tree §15
@@ -3166,6 +3336,12 @@ const peakBudgetWh = (peakEffCapW - PEAK_MARGIN_W) * 0.25 - pg.eWh;
 const peakTargetW = peakEffCapW - PEAK_MARGIN_W;
 const peakAheadWh = peakBudgetWh - peakTargetW * peakLeftS / 3600;
 const peakAllowedW = clamp(peakTargetW + peakAheadWh * 3600 / Math.max(300, peakLeftS), 0, peakEffCapW + 3000);
+// v4.12.0 (8/12 03:15, 8.23 kW): behind schedule, the 5-min floor let the battery charge in the last minutes of
+// an over-budget quarter (after a hot-water pause). Battery GRID CHARGING (shiftable) now uses the real time
+// left (min 30 s) when the quarter is behind; everything else keeps the stable 5-min rule.
+const peakLeftRawS = Math.max(30, (peakQStart + PEAK_Q_MS - now) / 1000);
+const peakAllowedChargeW = peakAheadWh < 0
+    ? clamp(peakTargetW + peakAheadWh * 3600 / peakLeftRawS, 0, peakAllowedW) : peakAllowedW;
 // what the grid would import without the EV and the battery (house + heat pump - PV)
 const peakBaseW = P_Grid_ctrl - (Actual_P_EV > 100 ? Actual_P_EV : 0) + P_Batt_ctrl;
 const peakEvReqW = Math.max(0, evKwReq * 1000);
@@ -3229,15 +3405,23 @@ if (!peakActive || peakEvOverAllowed) {
     let shaveEv = 0;
     // ---- 4. EV throttle / pause for what the battery does not cover ----
     const evRestW = evOverW - shaveEv;
-    if (peakEvReqW > 0 && evRestW > 0) {
+    // v4.12.1 (13/12): only an EV that is NOT paused can be (re)paused here. Before, a paused EV
+    // whose request does not fit completely (PRIJS asks 11 kW) was re-paused every cycle and its
+    // resume timer reset -> paused until the mode changed (13/12 03:50 hot water -> no charging).
+    if (peakEvReqW > 0 && evRestW > 0 && !pg.evPaused) {
         const evAllowW = Math.floor((peakEvReqW - evRestW) / 100) * 100;
-        if (evAllowW >= EV_MIN_KW * 1000 && !pg.evPaused) { peakEvMaxW = evAllowW; peakEvLimited = true; }
-        else { pg.evPaused = true; pg.evResumeSince = 0; }
+        if (evAllowW >= EV_MIN_KW * 1000) { peakEvMaxW = evAllowW; peakEvLimited = true; }
+        else { pg.evPaused = true; pg.evResumeSince = 0; pg.evPausedTs = now; }
     }
     if (pg.evPaused) {
         const roomW = peakAllowedW - peakBaseW + (evBattOk ? Math.max(0, peakBattAvailW - shaveNs) : 0);
+        // v4.12.1: resume only on lasting room (cap minus house), not on the catch-up room late in
+        // a quarter -> no stop/start of the car every quarter while the house uses 4-7 kW.
+        const steadyRoomW = Math.min(peakAllowedW, peakTargetW) - peakBaseW;
         if (peakEvReqW === 0) pg.evPaused = false;
-        else if (roomW >= PEAK_EV_RESUME_W) {
+        // v4.12.2: on 1 phase the EV runs from 1.4 kW -> resume from 1.9 kW of lasting room
+        else if (steadyRoomW >= (EV_PH === 1 ? EV_MIN_KW * 1000 + PEAK_MARGIN_W + 200
+            : Math.max(PEAK_EV_RESUME_W, EV_MIN_KW * 1000 + PEAK_MARGIN_W))) {
             if (!pg.evResumeSince) pg.evResumeSince = now;
             if (now - pg.evResumeSince >= PEAK_EV_RESUME_MS) pg.evPaused = false;
         } else pg.evResumeSince = 0;
@@ -3300,7 +3484,7 @@ if (gridDataFresh && peakHpDhw && peakBaseW - n(pg.houseW, 1000) > 6000)
 // 5. room for grid charging the battery within the budget (after the EV limit)
 const peakEvCmdW = Math.min(peakEvReqW, peakEvMaxW);
 const peakBattChargeMaxW = peakActive
-    ? Math.max(0, Math.floor((peakAllowedW - (peakBaseW + peakEvCmdW)) / 100) * 100) : PEAK_BATT_MAX_W;
+    ? Math.max(0, Math.floor((peakAllowedChargeW - (peakBaseW + peakEvCmdW)) / 100) * 100) : PEAK_BATT_MAX_W;
 // v4.6.2 dynamic reserve: battery energy needed for the next planned hot-water run,
 // charged in the cheapest quarters before it (only while the cap can still be kept
 // this month: once the month peak is above the cap nothing is needed).
@@ -3461,7 +3645,7 @@ else {
             const BATTERY_MAX_CHARGE_W_LOCAL = batteryChargeLimitBySoc(SOC);
 
             let evCurrentA = clamp(
-                (evKwReq * 1000) / (Math.sqrt(3) * 400),
+                (evKwReq * 1000) / (EV_DIV),
                 0,
                 16
             );
@@ -3471,7 +3655,7 @@ else {
             // I1 already includes the actual EV current.
             // So remove the actual EV current first, then reserve room for the EV target.
             let actualEvCurrentA = Actual_P_EV > 100
-                ? clamp(Actual_P_EV / (Math.sqrt(3) * 400), 0, 16)
+                ? clamp(Actual_P_EV / (EV_DIV), 0, 16)
                 : 0;
 
             // I1 already excludes battery charging current.
@@ -3553,7 +3737,7 @@ else {
             let evCurrentA =
                 clamp(
                     (evKwReq * 1000) /
-                    (Math.sqrt(3) * 400),
+                    (EV_DIV),
                     0,
                     16
                 );
@@ -3568,7 +3752,7 @@ else {
                 Actual_P_EV > 100
                     ? clamp(
                         Actual_P_EV /
-                        (Math.sqrt(3) * 400),
+                        (EV_DIV),
                         0,
                         16
                     )
@@ -4233,7 +4417,10 @@ if (
 
 }
 
-let evA = evKwReq > 0 ? clamp((evKwReq * 1000) / (Math.sqrt(3) * 400), 6, 16) : 0;
+let evA = evKwReq > 0 ? clamp((evKwReq * 1000) / (EV_DIV), 6, 16) : 0;
+// v4.12.0: evcc keep-alive alert (EV-data parser) -> shown in the EMS status line
+const evApiAlert = flow.get('ev_api_alert_v1');
+const evApiAlertText = evApiAlert && evApiAlert.active ? ' | EV-DATA: ' + String(evApiAlert.text || '').slice(0, 80) : '';
 
 if (!connected || !s.ev_enabled || evFullThisConnection) {
     evKwReq = 0;
@@ -4258,6 +4445,18 @@ function tsText(ts) {
 }
 
 let evReason = 'Normal logic';
+// v4.12.2: compact EV decision for 'Log EMS history 24h' (why the EV did / did not charge)
+flow.set('ems_ev_decision_v1', {
+    v: 1, ts: now, kw: Math.round(evKwReq * 10) / 10, a: Math.round(evA * 10) / 10, ph: EV_PH,
+    why: !connected ? 'NC' : !s.ev_enabled ? 'OFF' : evFullThisConnection ? 'FULL'
+        : fullAfnameNegative ? 'NEG' : priceEvActive ? (priceKw > 0 ? 'PRICE' : 'PRICE_WAIT')
+        : smartEvActive ? (smartPlanCharge ? 'SMART' : smartPvActive ? 'SMART_PV' : 'SMART_WAIT')
+        : winterEvPriceActive ? 'WINTER' : manualActive && manualKw > 0 ? 'MAN'
+        : s.ev_solar ? 'SOLAR' : 'IDLE',
+    peak: peakEvLimited ? (peakEvMaxW > 0 ? 'LIM' : 'PAUSE') : '',
+    room: Math.round((Math.min(peakAllowedW, peakTargetW) - peakBaseW) / 100) / 10,
+    st: String(flow.get('smart_ev_state_code') || ''), full: evFullThisConnection
+});
 let batteryReason = 'Normal logic';
 let solarReason = 'Normal logic';
 
@@ -4271,7 +4470,10 @@ else if (fullAfnameNegative && evKwReq > 0) {
     evReason = 'Negative afname price: EV max charge';
 }
 else if (evFullThisConnection) {
-    evReason = 'EV appears full: charging/probing stopped until reconnect';
+    evReason = 'EV appears full: paused, re-test ' + (function () {
+        const rt = n(flow.get('EV_full_set_ts'), 0) + EV_FULL_RETRY_MS;
+        return new Date(rt).toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' });
+    })() + ' (or change EV mode / replug)';
 }
 else if (priceEvActive && priceKw > 0 && evKwReq > 0) {
     evReason = 'PRICE EV: charging (' + priceEvInfo.priceNowC + ' <= ' + priceEvInfo.thresholdC + ' c/kWh)';
@@ -4626,7 +4828,7 @@ let forecastText = forecastActive
     : (s.forecast_based ? ' | Forecast waiting for PV/price data' : '');
 
 let status = {
-    payload: `${s.ems_mode} | EV enabled ${s.ev_enabled ? 'ON' : 'OFF'} | EV target ${evKwReq.toFixed(1)}kW (${evA.toFixed(1)}A) | EV actual ${(Actual_P_EV / 1000).toFixed(1)}kW | SolarForEV ${(availableSolarForEV / 1000).toFixed(1)}kW | Batt ${battControl} | Solar ${solarKw.toFixed(1)}kW${forecastText}${probeText}${safety ? ' | SAFETY ' + reason.join(', ') : reason.length ? ' | ' + reason.join(', ') : ''}`,
+    payload: `${s.ems_mode} | EV enabled ${s.ev_enabled ? 'ON' : 'OFF'} | EV target ${evKwReq.toFixed(1)}kW (${evA.toFixed(1)}A, ${EV_PH} phase${EV_PH === 1 ? '' : 's'})${evApiAlertText} | EV actual ${(Actual_P_EV / 1000).toFixed(1)}kW | SolarForEV ${(availableSolarForEV / 1000).toFixed(1)}kW | Batt ${battControl} | Solar ${solarKw.toFixed(1)}kW${forecastText}${probeText}${safety ? ' | SAFETY ' + reason.join(', ') : reason.length ? ' | ' + reason.join(', ') : ''}`,
     color: (safety || probeActive) ? 'orange' : 'green'
 };
 
@@ -6397,22 +6599,4 @@ if (context.get('consolidated_route_ui_key') !== routeUiKey ||
 // First seven outputs EXACTLY preserve existing EV/BAT/PV/writer wiring.
 // Eighth output is a READ-ONLY dashboard template on the existing EV_new tab.
 return [evMsg, batEnable, batPower, solarMsg, status, phase, powerMsg, routeUiMsg];
-
-
-
-// ---- On Start ----
-// Existing EMS Decision Engine: On Start code (separate Node-RED tab).
-// Fail-closed on every restart or Modified Nodes deployment.
-flow.set('ems_smart_pilot_v1', {
-    armed: false, reason: 'ENGINE_STARTED_OR_DEPLOYED', ts: Date.now()
-});
-
-// MANUAL forced discharge can NEVER survive Node-RED restart or code deploy.
-flow.set('ems_manual_discharge_test_v1', { armed: false, reason: 'ENGINE_STARTED_OR_DEPLOYED', ts: Date.now() });
-
-// v4.10.5: remember when this Engine instance started. A battery write that was in
-// flight at that moment can lose its callback (deploy / restart) without any
-// transport problem; the watchdogs then re-verify with a fresh handshake instead
-// of latching a WRITE fault (3/12 20:26:50 deploy -> 20:27:13 latch).
-flow.set('ems_engine_start_ts', Date.now());
 

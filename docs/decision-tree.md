@@ -1,6 +1,6 @@
 # EMS decision tree
 
-_Extracted from the header of the Engine function node (`src/ems/ems_decision_engine_unified_battery_modes_v3.js`), state of EMS v4.10.6 / dashboard v5.0.0 (5 Dec 2026)._
+_Extracted from the header of the Engine function node (`src/ems/ems_decision_engine_unified_battery_modes_v3.js`), state of EMS v4.12.2 (13 Dec 2026)._
 
 Why this block: so we keep knowing WHY the EMS does something. Every rule
 below names the reason (user rule, measurement, incident) behind it. When a
@@ -30,7 +30,17 @@ The Engine runs every 5 s and decides, in this order:
 - Phase current > 38 A: EV stopped + 5 min cooldown. > 35 A: EV -1 kW/cycle.
 - Moving averages (grid 2, battery 2, home 3 samples) against oscillation.
 
-### 2. EV (Alfen, 4.2-11 kW, 3-phase)
+### 2. EV (Alfen, 4.2-11 kW 3-phase, 1.4-3.6 kW 1-phase on L1)
+- v4.12.0 phases (live test 12/12: 3->1 ~70 s pause, 1->3 ~15 s, no reboot): register 1215 via
+  'Alfen fasen' (aft_fn). 1 phase for Solar EV and SMART EV PV surplus, surplus 1.6-4.2 kW for
+  2 min, grid L1 <= 25 A; back to 3 when surplus >= 4.8 kW for 3 min or immediately when the mode
+  needs power (Manual, negative price). >= 10 min between switches, max 6 per connection; L1 safety
+  revert (> 31 A) blocks 1 phase for 30 min. Current setpoint and all L1 calculations use the
+  actual phase count (EV_DIV).
+- v4.12.2 (13/12 06:00-07:30: heating 4-7 kW left 1-4 kW, EV paused 1.5 h): also 1 phase for grid
+  charging (PRIJS, SMART planned quarter) when the peak room (cap - 0.3 kW - house, previous cycle)
+  is 1.7-4.5 kW for 2 min; back to 3 at once when the room is >= 5.0 kW. Same L1/dwell/max rules.
+- v4.12.0 SMART EV: between planned quarters it also charges from PV surplus (ev_smart_pv).
 - Alfen Modbus: ~1x/day the Alfen drops the TCP session; the watchdog forces a
   reconnect with an emptied queue after 25 s without a valid state (v4.6.2,
   was 60 s), at most once per 60 s.
@@ -42,7 +52,9 @@ The Engine runs every 5 s and decides, in this order:
   charge, the car must be ready), PRIJS (charge while price <= threshold),
   Solar (PV surplus, start 4.6 kW / keep 3.8 kW, gradual ramps), WINTER
   cheap-price minimum. Negative all-in price: maximum power (paid to consume).
-- EV full: requested >= 2 min but < 300 W measured -> full for this connection.
+- EV full (v4.12.1): only while the Alfen offers current (state B2, fresh, no phase switch), after
+  5 min wake-up grace, then 10 min < 300 W (was 2 min in any state: a car paused 1.5 h needs
+  minutes to wake). Re-tested every hour; an EV mode/kW change or unplugging clears it.
 
 ### 3. Peak guard — capacity tariff (v4.6.0)
 Why: Fluvius bills the highest quarter-hour average import of each month
@@ -51,7 +63,8 @@ VAT = EUR 4.36/kW/month). Logs 25-28/11: EV 10.6 kW + heat pump -> 21 kW;
 hot water at 110 Hz -> 12 kW. User 28/11: limit to 8 kW.
 - Quarter budget: allowed power now = cap - 0.3 kW + (energy ahead of the
   target pace) / max(5 min, time left). The 5-min floor keeps the loop
-  stable at the end of the quarter (devices react in 10-30 s).
+  stable at the end of the quarter (devices react in 10-30 s). v4.12.0:
+  battery grid charging uses the real time left when the quarter is behind.
 - Effective cap = the cap (8 kW), always (v4.9.1, user 2/12). Before, the
   month peak raised the cap: one unguarded EV quarter on 1/12 ratcheted
   December to 12 kW and the guard let later peaks up to 12 kW through.
@@ -66,7 +79,10 @@ hot water at 110 Hz -> 12 kW. User 28/11: limit to 8 kW.
   c. space heating pauses (house/heat-pump excess or critical EV) after
      1 min over budget: min 10, max 45 min, then 30 min free; via global
      'peak_guard_v1'.hpPause -> heat-pump planner blocks heating, never DHW;
-  d. EV throttled (>= 4.2 kW) or paused; resumes when 4.6 kW fits for 1 min;
+  d. EV throttled (>= EV minimum) or paused; resumes when the lasting room (min(allowed, cap -
+     0.3 kW) - house, not the late-quarter catch-up) is >= 4.6 kW (1 phase: 1.9 kW) for 1 min.
+     v4.12.1: a paused EV is not re-paused every cycle (before, PRIJS/SMART asking 11 kW never
+     resumed after a hot-water pause: 13/12 03:50 - mode change);
   e. hot water (heat pump ~12.6 kW at 98 Hz, log 29/11; not limitable via
      CN105): runs as long as the quarter allows (energy so far + running
      until the FTC stops [learned, start 120 s; battery = what it delivers now
@@ -125,9 +141,8 @@ for diagnostics but only act in LEGACY (no mode chosen).
 ### 6. Heat pump (Warmtepomp tab, own planner every 15 s)
 - Hot water: morning job (ready 05:00) and afternoon job (ready 17:00) in
   the cheapest quarters by price x COP; Eco/Normal by outside temperature;
-  PV boost; weekly legionella (55 °C + 60 min). The peak guard may pause a run
-  for the rest of a quarter (blockDHW + force off, v4.10.6); it is forced again
-  in the next quarter.
+  PV boost; weekly legionella (v4.12.0: day 6-8 picked on tomorrow's sun and warmth).
+  May pause for the rest of a quarter when the peak guard needs it (v4.6.2).
 - Heating (flow temperature by Node-RED): day plan on price x COP x heat
   need within a room band; soft start (setpoint <= flow + 3 K) and a 75 Hz
   guard against 110 Hz runs; fewer starts at minimum frequency.

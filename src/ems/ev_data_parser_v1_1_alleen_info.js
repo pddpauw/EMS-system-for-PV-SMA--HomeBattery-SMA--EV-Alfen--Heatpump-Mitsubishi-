@@ -8,6 +8,8 @@
 // Ingangen: exec-uitgang 1 (stdout+stderr via 2>&1) en exec-uitgang 3 (return code).
 // v1.1: de laadstatus van de wagen wordt NIET gebruikt (de Alfen is de bron);
 // of de waarde bruikbaar is, beslist 'EV-data planner' (alleen thuis ingeplugd).
+// v4.12.0: 3 mislukte lezingen na elkaar, of een fout die op het token/aanmelden wijst
+// -> flow 'ev_api_alert_v1' (getoond in de EMS-status) + 1 waarschuwing; weg bij de eerste geslaagde lezing.
 // =====================================================================
 const now = Date.now();
 let st = flow.get('ev_api_v1') || { source: 'evcc-mercedes', ok: false, consecutiveFailures: 0, log: [] };
@@ -16,6 +18,7 @@ const run = context.get('run') || {};
 // Return-code bericht van de exec-node (3e uitgang)
 if (msg.payload && typeof msg.payload === 'object' && 'code' in msg.payload) {
     const code = msg.payload.code;
+    const runInfo = flow.get('ev_api_run') || {};
     flow.set('ev_api_run', null); // run afgelopen (planner mag een volgende starten)
     if (run.id === msg._msgid && run.parsed) { context.set('run', {}); return null; }
     // Geen bruikbare laadstand ontvangen in deze run -> mislukt
@@ -24,9 +27,10 @@ if (msg.payload && typeof msg.payload === 'object' && 'code' in msg.payload) {
     st.consecutiveFailures = (Number(st.consecutiveFailures) || 0) + 1;
     st.lastError = (run.text ? lastErrorLine(run.text) : '') || ((code === null || code === undefined ? 'evcc gaf geen antwoord (time-out)' : 'evcc stopte met code ' + code) +
         (msg.payload.message ? ' (' + String(msg.payload.message).slice(0, 120) + ')' : ''));
-    pushLog(false, st.lastError);
+    pushLog(false, (runInfo.reason === 'KEEPALIVE' ? '[keep-alive] ' : '') + st.lastError);
     flow.set('ev_api_v1', st);
     context.set('run', {});
+    alert(false);
     status();
     return null;
 }
@@ -52,12 +56,24 @@ st.odometerKm = num(/Odometer:\s*([0-9.]+)\s*km/i);
 st.chargedKwh = num(/Charged:\s*([0-9.]+)\s*kWh/i);
 st.limitSocPct = num(/(?:Limit|Target|Max\w*)\s*(?:SoC)?:\s*([0-9.]+)\s*%/i);
 pushLog(true, 'SoC ' + soc + '%');
+alert(true);
 flow.set('ev_api_v1', st);
 flow.set('ev_api_soc_pct', soc);
 flow.set('ev_api_soc_ts', now);
 status();
 return null;
 
+function alert(ok) {
+    const a = flow.get('ev_api_alert_v1') || { active: false };
+    if (ok) { if (a.active) flow.set('ev_api_alert_v1', { active: false, ts: now, text: '' }); return; }
+    const tokenLike = /token|auth|unauthor|login|expired|forbidden|\b40[13]\b/i.test(String(st.lastError || ''));
+    if ((st.consecutiveFailures >= 3 || tokenLike) && !a.active) {
+        const text = tokenLike ? 'evcc: aanmelden Mercedes mislukt (token?) - opnieuw aanmelden in evcc-eqb'
+            : 'evcc: ' + st.consecutiveFailures + 'x geen EQB-data - token of verbinding nakijken';
+        flow.set('ev_api_alert_v1', { active: true, ts: now, text });
+        node.warn('EV-data: ' + text + ' (' + String(st.lastError || '').slice(0, 120) + ')');
+    }
+}
 function lastErrorLine(t) {
     const lines = t.split('\n').map(s => s.trim()).filter(Boolean);
     const err = lines.filter(s => /error|fail|expired|invalid|denied|unauthor/i.test(s)).pop();
@@ -71,4 +87,3 @@ function status() {
         ? { fill: 'green', shape: 'dot', text: 'EQB ' + st.socPct + '% · ' + new Date(st.lastSuccessTs).toLocaleTimeString('nl-BE') }
         : { fill: 'red', shape: 'ring', text: 'geen data (' + st.consecutiveFailures + 'x) · ' + String(st.lastError || '').slice(0, 40) });
 }
-

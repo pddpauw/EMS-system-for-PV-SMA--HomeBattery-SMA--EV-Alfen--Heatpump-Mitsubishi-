@@ -1,14 +1,19 @@
-// Node-RED function node "Alfen fasetest" (id aft_fn)
-// Alfen 1/3-phase TEST tool v1 (6 Dec 2026). Manual test only: the Engine still assumes 3 phases.
-// Inputs:  topic 'tick' (5 s) | dashboard command {action: read|set1|set3|log|clear} (topic 'aft_cmd')
+// Node-RED function node "Alfen fasen (test + automatisch)" (id aft_fn)
+// Alfen 1/3-phase v2 (v4.12.0, 12 Dec 2026): manual test tool + actuator for the Engine's phase manager.
+// Live test 12/12: register write fc 6 confirmed in < 1 s; 3->1 ~70 s charging pause, 1->3 ~15 s, no reboot.
+// Engine -> flow 'ev_phase_request_v1' {want 1|3, ts, reason}; this node writes register 1215 when the wish
+// differs from the register (max 1 automatic write per 60 s) and publishes flow 'alfen_phases_v1'
+// {reg, ts (last good read), phys, pending, auto, safetyTs} for the Engine (current setpoint per phase).
+// Inputs:  topic 'tick' (5 s) | dashboard command {action: read|set1|set3|log|clear|auto_on|auto_off} (topic 'aft_cmd')
 //          | Modbus read reply (msg.aft === 'read', payload [value]) | write reply (msg.aft === 'write')
 // Outputs: 1 Modbus flex-getter (register 1215) | 2 Modbus flex-write (register 1215, fc 6)
 //          | 3 dashboard card (topic 'aft') | 4 file append (one JSON line per entry)
 // Safety (always active, whoever set 1 phase):
 // Physical check: phases with EV current > 2 A while the EV draws > 500 W ("phys") - the register alone is not
 // proof (known Alfen issue: register reads 3 but the car keeps charging on 1 phase until a reboot).
-//   phases = 1 and (EV mode not Manual while the car is connected | car disconnected > 10 min |
-//   1 phase > 120 min | grid L1 > 31 A for 10 s)  -> write 3 phases again (retry every 60 s, max 5).
+//   phases = 1 and (no fresh automatic 1-phase wish and EV mode not Manual while the car is connected |
+//   car disconnected > 10 min | manual test > 120 min | grid L1 > 31 A for 10 s)
+//   -> write 3 phases again (retry every 60 s, max 5). An L1 revert blocks automatic 1 phase for 30 min (Engine).
 // Register 1215 "charge using 1 or 3 phases" (uint16, socket unit 1); needs "Allow single-/multiphase
 // charging" in ACE (Load balancing > Active balancing), which is on (checked 6 Dec).
 
@@ -16,11 +21,14 @@ const REG = 1215, UNIT = 1;
 const FAST_MS = 5000, SLOW_READ_MS = 30000, WINDOW_MS = 10 * 60000, SLOW_LOG_MS = 60000;
 const WRITE_TIMEOUT_MS = 15000, L1_MAX_A = 31, L1_HOLD_MS = 10000, ONE_PHASE_MAX_MS = 120 * 60000;
 const DISCONNECTED_MAX_MS = 10 * 60000, REVERT_RETRY_MS = 60000, REVERT_MAX_TRIES = 5, MEM_LOG = 1000;
+const REQ_FRESH_MS = 20000, AUTO_WRITE_GAP_MS = 60000, AUTO_L1_MAX_A = 25, AUTO_LOG_MS = 5 * 60000;
 
 const now = Date.now();
 const st = context.get('st') || { phases: null, phasesTs: 0, readTs: 0, readReqTs: 0, windowUntil: 0,
     pending: null, onePhaseSince: 0, l1OverSince: 0, discSince: 0, revertTries: 0, lastRevertTs: 0,
-    lastSampleTs: 0, lastCardTs: 0, lastCardKey: '', warn: '', phys: null, fc: 6 };
+    lastSampleTs: 0, lastCardTs: 0, lastCardKey: '', warn: '', phys: null, fc: 6,
+    auto: true, lastAutoTs: 0, safetyTs: 0 };
+if (st.auto === undefined) st.auto = true;   // upgrade from v1 state
 const mem = context.get('mem') || [];
 const out = [null, null, null, null];
 const files = [];
@@ -97,10 +105,26 @@ if (msg.error && (msg.aft === 'read' || msg.aft === 'write')) {
         else if (snap.iGrid[0] !== null && snap.iGrid[0] > 25) { st.warn = 'Net L1 nu ' + snap.iGrid[0] + ' A: eerst onder 25 A.'; log('refused', { action: a, reason: 'L1 te hoog' }); }
         else { st.warn = ''; requestWrite(1, 'knop'); }
     } else if (a === 'set3') { st.warn = ''; requestWrite(3, 'knop'); }
+    else if (a === 'auto_on' || a === 'auto_off') { st.auto = a === 'auto_on'; log('cmd', { action: a }); }
 }
 
 // ---------------------------------------------------------------- tick: reads, timeouts, safety, samples
 const snap = snapshot();
+// v2: automatic phase wish of the Engine
+const req = flow.get('ev_phase_request_v1');
+const reqFresh = !!(req && Number(req.ts) > 0 && now - Number(req.ts) <= REQ_FRESH_MS && (req.want === 1 || req.want === 3));
+const autoWants1 = st.auto !== false && reqFresh && req.want === 1;
+// EV mode Manual = the user is in control (test buttons): no automatic writes
+if (st.auto !== false && reqFresh && !snap.manual && (st.phases === 1 || st.phases === 3) && req.want !== st.phases &&
+    !st.pending && now - st.lastAutoTs >= AUTO_WRITE_GAP_MS) {
+    if (req.want === 1 && snap.iGrid[0] !== null && snap.iGrid[0] > AUTO_L1_MAX_A) {
+        if (st.warn.indexOf('automatisch') < 0) log('refused', { action: 'auto1', reason: 'L1 ' + snap.iGrid[0] + ' A' });
+        st.warn = 'automatisch 1 fase uitgesteld: net L1 ' + snap.iGrid[0] + ' A';
+    } else {
+        st.lastAutoTs = now; st.warn = '';
+        requestWrite(req.want, 'automatisch: ' + String(req.reason || '').slice(0, 80));
+    }
+}
 const inWindow = now < st.windowUntil;
 if (!out[0] && (now - st.readReqTs >= (inWindow ? FAST_MS : SLOW_READ_MS))) requestRead(inWindow ? 'test' : 'periodiek');
 if (st.pending && now - st.pending.ts > WRITE_TIMEOUT_MS) {
@@ -112,10 +136,10 @@ if (st.phases === 1) {
     if (snap.conn) st.discSince = 0; else if (!st.discSince) st.discSince = now;
     if (snap.iGrid[0] !== null && snap.iGrid[0] > L1_MAX_A) { if (!st.l1OverSince) st.l1OverSince = now; } else st.l1OverSince = 0;
     let reason = null;
-    if (snap.conn && !snap.manual) reason = 'EV-modus niet meer Handmatig';
+    if (snap.conn && !snap.manual && !autoWants1) reason = 'EV-modus niet Handmatig en geen automatische 1-fase-wens';
     else if (st.discSince && now - st.discSince > DISCONNECTED_MAX_MS) reason = 'wagen > 10 min niet verbonden';
-    else if (st.onePhaseSince && now - st.onePhaseSince > ONE_PHASE_MAX_MS) reason = 'langer dan 120 min op 1 fase';
-    else if (st.l1OverSince && now - st.l1OverSince >= L1_HOLD_MS) reason = 'net L1 > ' + L1_MAX_A + ' A';
+    else if (!autoWants1 && st.onePhaseSince && now - st.onePhaseSince > ONE_PHASE_MAX_MS) reason = 'langer dan 120 min op 1 fase (test)';
+    else if (st.l1OverSince && now - st.l1OverSince >= L1_HOLD_MS) { reason = 'net L1 > ' + L1_MAX_A + ' A'; st.safetyTs = now; }
     if (reason && !st.pending && now - st.lastRevertTs > REVERT_RETRY_MS) {
         if (st.revertTries < REVERT_MAX_TRIES) {
             st.revertTries++; st.lastRevertTs = now;
@@ -136,23 +160,26 @@ if (phys !== st.phys) {
     if (phys !== null || st.phys !== null) log('physPhases', { from: st.phys, to: phys });
     st.phys = phys;
 }
-if (now - st.lastSampleTs >= (inWindow ? FAST_MS : SLOW_LOG_MS) && (inWindow || st.phases === 1)) { st.lastSampleTs = now; log('sample'); }
+if (now - st.lastSampleTs >= (inWindow ? FAST_MS : (autoWants1 ? AUTO_LOG_MS : SLOW_LOG_MS)) && (inWindow || st.phases === 1)) { st.lastSampleTs = now; log('sample'); }
+// v2: phase state for the Engine (ts = last good register read)
+flow.set('alfen_phases_v1', { version: 2, reg: st.phases, ts: st.phasesTs, phys: st.phys,
+    pending: st.pending ? st.pending.value : null, auto: st.auto !== false, safetyTs: st.safetyTs || 0 });
 
 // ---------------------------------------------------------------- dashboard card
 const card = {
     phases: st.phases, phasesAgeS: st.phasesTs ? Math.round((now - st.phasesTs) / 1000) : null,
     pending: st.pending ? st.pending.value : null, windowLeftS: inWindow ? Math.round((st.windowUntil - now) / 1000) : 0,
     warn: st.warn, snap, onePhaseMin: st.onePhaseSince ? Math.round((now - st.onePhaseSince) / 60000) : null,
-    canSet1: !(snap.conn && !snap.manual), phys: st.phys,
+    canSet1: !(snap.conn && !snap.manual), phys: st.phys, auto: st.auto !== false,
+    req: reqFresh ? { want: req.want, reason: req.reason, surplusKw: req.surplusKw, eligible: req.eligible, switches: req.switches } : null,
     physOk: st.phys === null || st.phases === null ? null : st.phys === st.phases,
     log: mem.slice(-40).reverse().map(e => ({ t: hm(Date.parse(e.t)), ev: e.ev, txt: (e.value !== undefined ? 'waarde ' + e.value + ' ' : '') + (e.reason || e.why || e.action || '') + (e.ev === 'fcSwitch' ? 'schrijven met functiecode 16' : '') + (e.ev === 'phaseRead' ? 'register ' + (e.from || '?') + ' -> ' + e.to : '') + (e.afterS !== undefined ? ' na ' + e.afterS + ' s' : '') + (e.err ? e.err : '') + (e.ev === 'physPhases' ? 'auto laadt op ' + (e.to === null ? '-' : e.to) + ' fase(n)' : ''),
         ph: e.s.ph, pEv: e.s.pEv, iEv: e.s.iEv, iGrid: e.s.iGrid, state: e.s.state }))
 };
-const key = JSON.stringify([card.phases, card.pending, card.warn, card.log.length && card.log[0].t, snap.pEv, snap.iGrid, snap.iEv, card.windowLeftS > 0, st.phys]);
+const key = JSON.stringify([card.phases, card.pending, card.warn, card.log.length && card.log[0].t, snap.pEv, snap.iGrid, snap.iEv, card.windowLeftS > 0, st.phys, card.auto, card.req && card.req.want, card.req && card.req.reason]);
 if (key !== st.lastCardKey || now - st.lastCardTs > 30000) { st.lastCardKey = key; st.lastCardTs = now; out[2] = { topic: 'aft', payload: card }; }
 
 context.set('st', st); context.set('mem', mem);
-node.status({ fill: st.phases === 1 ? 'yellow' : 'grey', shape: 'dot', text: (st.phases || '?') + ' fase(n)' + (st.pending ? ', wacht op ' + st.pending.value : '') + (inWindow ? ', test-log' : '') });
+node.status({ fill: st.phases === 1 ? 'yellow' : 'grey', shape: 'dot', text: (st.phases || '?') + ' fase(n)' + (st.pending ? ', wacht op ' + st.pending.value : '') + (st.auto !== false ? ', automatisch' : ', handmatig') + (inWindow ? ', test-log' : '') });
 out[3] = files.length ? files : null;
 return out;
-
