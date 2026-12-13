@@ -27,6 +27,22 @@ The Engine runs every 5 s. In short (full rules with the reason behind each one:
 6. **Heat pump** — own planner: hot water in the cheapest quarters (price × COP), heating day plan on price × COP × heat demand within a comfort band, fireplace and peak-guard blocks. Hardware, ESP firmware and Node-RED side: [docs/heatpump.md](docs/heatpump.md).
 7. **Safety** — Modbus write handshake (803 → 0 W → 802 → 0 W), no direction change without a confirmed neutral, write faults latch to SMA AUTO with automatic recovery after transport glitches; stale measurements fall back to SMA AUTO.
 
+## Screenshots
+
+Dashboard 2.0 (texts in Dutch), 13 Dec 2026.
+
+**Overview** — prices yesterday / today / tomorrow (purchase and injection, c/kWh) and the live power flow between PV, battery, grid, house and EV:
+
+<img src="docs/img/dashboard-overview.png" alt="Overview: prices and power flow" width="450">
+
+**Control** — battery modes (SMART, SMA, manual …) with the reason for the current action, PV inverter, indoor climate, heat-pump control with the planned hot-water runs, and EV charging (manual, PV surplus, SMART, price):
+
+![Control page](docs/img/dashboard-control.png)
+
+**Financial & analysis** — cost and savings per period, energy and cost breakdown, capacity-tariff peak, Modbus diagnostics, 24 h history and the "why" of every decision:
+
+![Financial and analysis page](docs/img/dashboard-analysis.png)
+
 ## Repository layout
 
 | Path | Content |

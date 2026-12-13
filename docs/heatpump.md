@@ -70,6 +70,10 @@ CN105 on the FTC6, pin 1 at the top:
 | Ecodan meetlogger | [`src/ems/ecodan_meetlogger_v1.js`](../src/ems/ecodan_meetlogger_v1.js) | One JSON line per change and a snapshot per minute to `ems_logs/ecodan/ecodan_<date>.jsonl` (used for COP and tuning). |
 | Warmtepomp sturing | [`dashboard/heatpump/warmtepomp_sturing.vue`](../dashboard/heatpump/warmtepomp_sturing.vue) | Dashboard card: state, day plan strip (heating levels + planned hot-water runs), buttons and settings. |
 
+![Heat-pump card on the dashboard](img/dashboard-heatpump.png)
+
+*Dashboard card: mode (EMS / standalone / holiday), live state, and the hot-water jobs with the planned run, price and status.*
+
 ### Planner modes
 
 - **EMS** — server control on. Hot water is blocked except for the runs the planner starts; heating follows the day plan.
