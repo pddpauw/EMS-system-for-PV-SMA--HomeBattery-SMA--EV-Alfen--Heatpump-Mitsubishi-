@@ -1,4 +1,4 @@
-# EMS system for SMA and Alfen
+# EMS system for SMA (Battery and PV), Alfen charger (EV) and Mitsubishi (Heatpump)
 
 Home energy management system (EMS) built in Node-RED. It controls an SMA home battery, an SMA PV inverter, an Alfen EV charger and a Mitsubishi Ecodan heat pump on a dynamic (quarter-hour) electricity contract, while keeping the capacity-tariff peak under a fixed cap.
 
