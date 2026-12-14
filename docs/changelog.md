@@ -2,6 +2,9 @@
 
 Short history of the EMS. Dates are 2026.
 
+## v4.12.3 — 14 Dec
+- Fix in the EV phase manager: the 10-min rest between phase switches was measured from the request itself, so a 1-phase wish lasted one Engine cycle and the phase node (own 5 s timer) never saw it (14 Dec 04:39–05:27: 50 min with 2.7–3.5 kW room, no switch). The rest now runs from the last real switch of the charger, and a wish is held until it is done or no longer fits. Back to 3 phases on grid-room charging after 60 s ≥ 5 kW room.
+
 ## v4.12.2 — 13 Dec
 - EV on 1 phase also when it charges from the grid (PRIJS, SMART planned quarter) and the peak room (8 kW cap − 0.3 kW − house load) is too small for 3 phases (1.7–4.5 kW for 2 min); back to 3 phases at once from 5.0 kW. Same safety rules as on PV (grid L1 ≤ 25 A to switch, > 31 A → 3 phases and no 1 phase for 30 min, ≥ 10 min between switches, max 6 per connection). Replay of 13 Dec 06:00–07:30 (heating 4–7 kW): 0.5 → 4.0 kWh, quarter peak 7.65 kW.
 - The 24 h history records every minute why the EV does (not) charge: target kW/A, phases, reason (PRICE, PRICE_WAIT, SMART, MAN, FULL, …), peak limit, room, Alfen state, and the peak-guard status.

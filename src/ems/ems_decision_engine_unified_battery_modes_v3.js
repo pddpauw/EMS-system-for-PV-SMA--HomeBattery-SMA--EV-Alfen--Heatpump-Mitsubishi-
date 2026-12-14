@@ -96,7 +96,7 @@ if (msg && msg._ems_batt_write) {
 }
 
 /*
-## EMS DECISION TREE — v4.12.2 (13 Dec 2026)
+## EMS DECISION TREE — v4.12.3 (14 Dec 2026)
 
 Why this block: so we keep knowing WHY the EMS does something. Every rule
 below names the reason (user rule, measurement, incident) behind it. When a
@@ -135,7 +135,10 @@ The Engine runs every 5 s and decides, in this order:
   actual phase count (EV_DIV).
 - v4.12.2 (13/12 06:00-07:30: heating 4-7 kW left 1-4 kW, EV paused 1.5 h): also 1 phase for grid
   charging (PRIJS, SMART planned quarter) when the peak room (cap - 0.3 kW - house, previous cycle)
-  is 1.7-4.5 kW for 2 min; back to 3 at once when the room is >= 5.0 kW. Same L1/dwell/max rules.
+  is 1.7-4.5 kW for 2 min; back to 3 when the room is >= 5.0 kW for 1 min. Same L1/dwell/max rules.
+- v4.12.3: the 10-min rest between switches runs from the last real register change (it ran from the
+  request itself, so the 1-phase wish lasted one cycle and was never written: 14/12 05:01); a wish is
+  held until it is done or no longer fits.
 - v4.12.0 SMART EV: between planned quarters it also charges from PV surplus (ev_smart_pv).
 - Alfen Modbus: ~1x/day the Alfen drops the TCP session; the watchdog forces a
   reconnect with an emptied queue after 25 s without a valid state (v4.6.2,
@@ -3149,6 +3152,12 @@ const PHM_TO1_MS = 2 * 60000, PHM_TO3_MS = 3 * 60000, PHM_DWELL_MS = 10 * 60000;
 const PHM_MAX_SWITCHES = 6, PHM_L1_MAX_A = 25, PHM_SAFETY_BLOCK_MS = 30 * 60000;
 const PHM_TO1_MIN_KW = 1.6, PHM_TO1_MAX_KW = 4.2, PHM_TO3_KW = 4.8;
 const phm = flow.get('ev_phase_mgr_v1') || { since1: 0, since3: 0, lastReqTs: 0, lastWant: 3, switches: 0, l1Since: 0, blockUntil: 0 };
+// v4.12.3 (14/12 05:01): the 10-min dwell was measured from the REQUEST, which the request itself
+// had just set -> the wish for 1 phase lasted one Engine cycle and then fell back to 3 for 10 min;
+// aft_fn (own 5 s timer) never saw it. Dwell now runs from the last real register change, and a
+// wish, once made, is held while it still fits.
+if (phm.lastPh !== EV_PH) { if (phm.lastPh === 1 || phm.lastPh === 3) phm.lastPhTs = now; phm.lastPh = EV_PH; }
+const phDwellOk = now - (Number(phm.lastPhTs) || 0) >= PHM_DWELL_MS;
 const phAuto = EV_PH_FRESH && EV_PH_STATE.auto !== false;
 const phSurplusKw = homeBatteryDataStale ? 0 : availableSolarForEV / 1000;
 const phSolarMode = evAvailableForCharging && !smartEvActive && s.ev_solar === true && !hasManualOrTimer &&
@@ -3186,20 +3195,23 @@ else if (!phEligible) {
         ? phRoomKw >= PHM_ROOM_TO1_MIN_KW && phRoomKw < PHM_ROOM_TO1_MAX_KW
         : phSurplusKw >= PHM_TO1_MIN_KW && phSurplusKw < PHM_TO1_MAX_KW) && phL1A <= PHM_L1_MAX_A && !phSafetyBlocked;
     phm.since1 = fits1 ? (phm.since1 || now) : 0; phm.since3 = 0;
-    const ready = fits1 && now - phm.since1 >= PHM_TO1_MS && now - phm.lastReqTs >= PHM_DWELL_MS && phm.switches < PHM_MAX_SWITCHES;
+    const held = fits1 && phm.lastWant === 1;   // already asked for 1 phase: keep asking until done
+    const ready = held || (fits1 && now - phm.since1 >= PHM_TO1_MS && phDwellOk && phm.switches < PHM_MAX_SWITCHES);
     phWant = ready ? 1 : 3;
     phWhy = ready ? (phGridRoomMode ? 'peak room ' + phRoomKw.toFixed(1) + ' kW < 4.5 kW' : 'PV surplus ' + phSurplusKw.toFixed(1) + ' kW < 4.2 kW') :
         fits1 ? 'waiting before 1 phase' : 'stays 3 phases';
 } else if (phGridRoomMode) {
     // grid charging on 1 phase: back to 3 as soon as 3 phases fit again (like a mode change)
-    const roomBig = phRoomKw >= PHM_ROOM_TO3_KW;
-    phm.since3 = 0; phm.since1 = 0;
-    phWant = phL1Trip || roomBig ? 3 : 1;
+    // v4.12.3: room >= 5 kW for 60 s (one-cycle jumps of the room when the EV starts are ignored)
+    phm.since3 = phRoomKw >= PHM_ROOM_TO3_KW ? (phm.since3 || now) : 0; phm.since1 = 0;
+    const roomBig = !!phm.since3 && now - phm.since3 >= 60000;
+    const keep3 = phm.lastWant === 3 && phRoomKw >= PHM_ROOM_TO1_MAX_KW;   // v4.12.3: hold a 3-phase wish
+    phWant = phL1Trip || roomBig || keep3 ? 3 : 1;
     phWhy = phL1Trip ? 'grid L1 ' + phL1A + ' A > 31 A' : roomBig ? 'peak room ' + phRoomKw.toFixed(1) + ' kW >= 5.0 kW' : 'peak room ' + phRoomKw.toFixed(1) + ' kW on 1 phase';
 } else {
     const needs3 = phSurplusKw >= PHM_TO3_KW;
     phm.since3 = needs3 ? (phm.since3 || now) : 0; phm.since1 = 0;
-    const ready = phL1Trip || (needs3 && now - phm.since3 >= PHM_TO3_MS && now - phm.lastReqTs >= PHM_DWELL_MS);
+    const ready = phL1Trip || (phm.lastWant === 3 && needs3) || (needs3 && now - phm.since3 >= PHM_TO3_MS && phDwellOk);
     phWant = ready ? 3 : 1;
     phWhy = phL1Trip ? 'grid L1 ' + phL1A + ' A > 31 A' : ready ? 'PV surplus ' + phSurplusKw.toFixed(1) + ' kW >= 4.8 kW' : 'PV surplus on 1 phase';
 }

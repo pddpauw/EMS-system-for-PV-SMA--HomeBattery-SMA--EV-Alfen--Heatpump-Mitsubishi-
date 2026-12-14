@@ -1,6 +1,6 @@
 # EMS decision tree
 
-_Extracted from the header of the Engine function node (`src/ems/ems_decision_engine_unified_battery_modes_v3.js`), state of EMS v4.12.2 (13 Dec 2026)._
+_Extracted from the header of the Engine function node (`src/ems/ems_decision_engine_unified_battery_modes_v3.js`), state of EMS v4.12.3 (14 Dec 2026)._
 
 Why this block: so we keep knowing WHY the EMS does something. Every rule
 below names the reason (user rule, measurement, incident) behind it. When a
@@ -39,7 +39,10 @@ The Engine runs every 5 s and decides, in this order:
   actual phase count (EV_DIV).
 - v4.12.2 (13/12 06:00-07:30: heating 4-7 kW left 1-4 kW, EV paused 1.5 h): also 1 phase for grid
   charging (PRIJS, SMART planned quarter) when the peak room (cap - 0.3 kW - house, previous cycle)
-  is 1.7-4.5 kW for 2 min; back to 3 at once when the room is >= 5.0 kW. Same L1/dwell/max rules.
+  is 1.7-4.5 kW for 2 min; back to 3 when the room is >= 5.0 kW for 1 min. Same L1/dwell/max rules.
+- v4.12.3: the 10-min rest between switches runs from the last real register change (it ran from the
+  request itself, so the 1-phase wish lasted one cycle and was never written: 14/12 05:01); a wish is
+  held until it is done or no longer fits.
 - v4.12.0 SMART EV: between planned quarters it also charges from PV surplus (ev_smart_pv).
 - Alfen Modbus: ~1x/day the Alfen drops the TCP session; the watchdog forces a
   reconnect with an emptied queue after 25 s without a valid state (v4.6.2,
