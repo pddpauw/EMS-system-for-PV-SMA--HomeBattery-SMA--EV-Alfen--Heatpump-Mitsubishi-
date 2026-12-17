@@ -2,7 +2,7 @@
 
 Home energy management system (EMS) built in Node-RED. It controls an SMA home battery, an SMA PV inverter, an Alfen EV charger and a Mitsubishi Ecodan heat pump on a dynamic (quarter-hour) electricity contract, while keeping the capacity-tariff peak under a fixed cap.
 
-**State:** EMS v4.12.2, Dashboard 2.0 only, December 2026. See [docs/changelog.md](docs/changelog.md).
+**State:** EMS v4.12.6, Dashboard 2.0 only, December 2026. See [docs/changelog.md](docs/changelog.md).
 
 ## Hardware
 
@@ -22,10 +22,30 @@ The Engine runs every 5 s. In short (full rules with the reason behind each one:
 1. **Hard rules first** — L1 current < 33 A, never inject at a negative injection price, the home battery never charges the EV, hot water is never missed, the quarter-hour peak stays under the cap (8 kW).
 2. **Battery (SMART mode)** — a dynamic-programming optimiser plans charge / discharge / hold per quarter over all known prices, the learned home load (incl. the planned heat-pump energy) and the PV forecast. Grid charging only when a later discharge earns the configured net margin.
 3. **Peak guard** — keeps every quarter under the cap: battery shaves, space heating pauses, the EV is throttled or paused, a hot-water run pauses for the rest of a quarter; the battery keeps a reserve for the next planned hot-water run.
-4. **EV** — modes manual, PV surplus, SMART (ready at a time, cheapest quarters) and price threshold, always under the peak cap. Switches to 1 phase when only 1.4–4.5 kW is available (small PV surplus, or little room under the peak cap).
+4. **EV** — modes manual, PV surplus, SMART (ready at a time, cheapest quarters) and price threshold, always under the peak cap. Switches automatically between 3 and 1 phase when only 1.4–4.5 kW is available (small PV surplus, or little room under the peak cap) — see [EV on 1 or 3 phases](#ev-on-1-or-3-phases).
 5. **PV** — curtailed only at negative injection prices.
 6. **Heat pump** — own planner: hot water in the cheapest quarters (price × COP), heating day plan on price × COP × heat demand within a comfort band, fireplace and peak-guard blocks. Hardware, ESP firmware and Node-RED side: [docs/heatpump.md](docs/heatpump.md).
 7. **Safety** — Modbus write handshake (803 → 0 W → 802 → 0 W), no direction change without a confirmed neutral, write faults latch to SMA AUTO with automatic recovery after transport glitches; stale measurements fall back to SMA AUTO.
+
+## EV on 1 or 3 phases
+
+On 3 phases an EV needs at least 6 A × 3 × 230 V ≈ 4.2 kW. On 1 phase it can charge from 6 A × 230 V ≈ 1.4 kW, up to ≈ 3.6 kW at 16 A. The EMS switches the Alfen between both, so that the car keeps charging when only a little power is available:
+
+- **PV surplus** (PV surplus mode, and SMART between its planned quarters): to 1 phase at 1.6–4.2 kW surplus for 2 min, back to 3 phases at ≥ 4.8 kW for 3 min.
+- **Grid charging under the peak cap** (price mode, SMART planned quarter): to 1 phase when the room under the cap (8 kW − 0.3 kW − house load) is 1.7–4.5 kW for 2 min, back to 3 phases at ≥ 5.0 kW for 1 min. Example: with the heat pump heating at 4–7 kW the car charged 4.0 kWh instead of 0.5 kWh in 1.5 h.
+- **Safety:** 1 phase loads L1 only, so the switch needs grid L1 ≤ 25 A; above 31 A it returns to 3 phases and blocks 1 phase for 30 min. At least 10 min between switches, at most 6 per connection. No new switch to 1 phase while a heat-pump hot-water run is on or starts within 15 min (the run takes all the room a minute later).
+- **How:** the node *Alfen fasen* (`src/ems/alfen_fasetest.js`) writes Alfen register **1215** (1 = one phase, 3 = three phases; function code 6) on request of the Engine, and checks the result. Measured on 12 Dec 2026: 3 → 1 phase pauses charging ±70 s, 1 → 3 phases ±15 s, no reboot. The Dashboard 2.0 page *Test* has a card to read and switch the register by hand and to turn the automatic switching on or off.
+
+### Alfen setup (ACE Service Installer)
+
+Phase switching over Modbus is **not** on by default. It has to be set up on the charger with the **Alfen ACE Service Installer** (needs an installer account, requested via [support.alfen.com](https://support.alfen.com)):
+
+1. The charger needs the **Active Load Balancing** licence (this enables the Modbus TCP slave).
+2. In ACE, tab **Load Balancing**: tick *Active Load Balancing* and set the data source to the energy-management system (Modbus TCP/IP), so the charger accepts current setpoints from the EMS (registers 1210/1211). Check the setpoint *validity time* and the *safe current*: the EMS rewrites the setpoint every few seconds, and the charger falls back to the safe current if it stops.
+3. In the same settings, enable **"Allow 1- and 3-phased charging"**. Without it the charger refuses or ignores writes to register 1215, and only the 3-phase range works.
+4. The charger itself must be a 3-phase model with the 1/3-phase switching relay.
+
+Label names can differ slightly between ACE versions. After the setup, test with the *Test* card (with a car that is charging) before turning the automatic switching on: the card shows the register value **and** the phases that really carry current.
 
 ## Screenshots
 

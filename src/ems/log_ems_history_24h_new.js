@@ -39,6 +39,7 @@ let point = {
     if (d && d.v === 1 && Date.now() - Number(d.ts) < 60000) {
         point.ev = { kw: d.kw, a: d.a, ph: d.ph, why: d.why, peak: d.peak, room: d.room, st: d.st };
         if (d.full) point.ev.full = true;
+        if (d.pm) point.ev.pm = d.pm;   // v4.12.4: phase-manager diagnostics
     }
     const pg = flow.get('peak_guard_v1');
     if (pg && pg.v === 1 && Date.now() - Number(pg.ts) < 60000) point.peak = String(pg.status || '');
