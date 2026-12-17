@@ -96,7 +96,7 @@ if (msg && msg._ems_batt_write) {
 }
 
 /*
-## EMS DECISION TREE — v4.12.3 (14 Dec 2026)
+## EMS DECISION TREE — v4.12.6 (17 Dec 2026)
 
 Why this block: so we keep knowing WHY the EMS does something. Every rule
 below names the reason (user rule, measurement, incident) behind it. When a
@@ -139,6 +139,8 @@ The Engine runs every 5 s and decides, in this order:
 - v4.12.3: the 10-min rest between switches runs from the last real register change (it ran from the
   request itself, so the 1-phase wish lasted one cycle and was never written: 14/12 05:01); a wish is
   held until it is done or no longer fits.
+- v4.12.6: no new switch to 1 phase while a hot-water run is on or planned to start within 15 min
+  (17/12 00:51: switched as the heat pump ramped up; the run then took all room).
 - v4.12.0 SMART EV: between planned quarters it also charges from PV surplus (ev_smart_pv).
 - Alfen Modbus: ~1x/day the Alfen drops the TCP session; the watchdog forces a
   reconnect with an emptied queue after 25 s without a valid state (v4.6.2,
@@ -3176,6 +3178,15 @@ const phRoomKw = phPgFresh
 const phGridMode = !fullAfnameNegative &&
     ((priceEvActive && priceKw > 0) || (smartEvActive && smartPlanFresh && smartPlanCharge));
 const phGridRoomMode = phGridMode && phPgFresh;
+// v4.12.6 (user 17/12): no NEW switch to 1 phase while a hot-water run is on or starts within 15 min
+// (17/12 00:51: the room dipped to 3 kW while the heat pump ramped up for a planned run, then went
+// to -3 kW; the car sat paused on 1 phase for 17 min and charged 5 s -> 2 useless switches).
+const PHM_DHW_LOOKAHEAD_MS = 15 * 60000;
+const phWpS = global.get('wp_status') || {};
+const phWpFresh = Number(phWpS.ts) > 0 && now - Number(phWpS.ts) < 120000;
+const phWpF = global.get('wp_forecast') || {};
+const phDhwSoon = (phWpFresh && (phWpS.state === 'dhw' || phWpS.state === 'legionella')) ||
+    (Array.isArray(phWpF.dhw) && phWpF.dhw.some(x => Array.isArray(x) && Number(x[0]) < now + PHM_DHW_LOOKAHEAD_MS && Number(x[1]) > now));
 const phEligible = phAuto && connected && (phSolarMode || phSmartPvMode || phGridRoomMode);
 const phL1A = n(flow.get('I1_Grid'), 99);
 // grid L1 > 31 A for 10 s on 1 phase -> back to 3 and no 1 phase for 30 min (also after a revert by aft_fn)
@@ -3193,13 +3204,14 @@ else if (!phEligible) {
 } else if (EV_PH === 3) {
     const fits1 = (phGridRoomMode
         ? phRoomKw >= PHM_ROOM_TO1_MIN_KW && phRoomKw < PHM_ROOM_TO1_MAX_KW
-        : phSurplusKw >= PHM_TO1_MIN_KW && phSurplusKw < PHM_TO1_MAX_KW) && phL1A <= PHM_L1_MAX_A && !phSafetyBlocked;
+        : phSurplusKw >= PHM_TO1_MIN_KW && phSurplusKw < PHM_TO1_MAX_KW) && phL1A <= PHM_L1_MAX_A && !phSafetyBlocked &&
+        !phDhwSoon;
     phm.since1 = fits1 ? (phm.since1 || now) : 0; phm.since3 = 0;
     const held = fits1 && phm.lastWant === 1;   // already asked for 1 phase: keep asking until done
     const ready = held || (fits1 && now - phm.since1 >= PHM_TO1_MS && phDwellOk && phm.switches < PHM_MAX_SWITCHES);
     phWant = ready ? 1 : 3;
     phWhy = ready ? (phGridRoomMode ? 'peak room ' + phRoomKw.toFixed(1) + ' kW < 4.5 kW' : 'PV surplus ' + phSurplusKw.toFixed(1) + ' kW < 4.2 kW') :
-        fits1 ? 'waiting before 1 phase' : 'stays 3 phases';
+        fits1 ? 'waiting before 1 phase' : phDhwSoon ? 'stays 3 phases (hot water)' : 'stays 3 phases';
 } else if (phGridRoomMode) {
     // grid charging on 1 phase: back to 3 as soon as 3 phases fit again (like a mode change)
     // v4.12.3: room >= 5 kW for 60 s (one-cycle jumps of the room when the EV starts are ignored)
@@ -4467,7 +4479,12 @@ flow.set('ems_ev_decision_v1', {
         : s.ev_solar ? 'SOLAR' : 'IDLE',
     peak: peakEvLimited ? (peakEvMaxW > 0 ? 'LIM' : 'PAUSE') : '',
     room: Math.round((Math.min(peakAllowedW, peakTargetW) - peakBaseW) / 100) / 10,
-    st: String(flow.get('smart_ev_state_code') || ''), full: evFullThisConnection
+    st: String(flow.get('smart_ev_state_code') || ''), full: evFullThisConnection,
+    // v4.12.4 diagnostics of the phase manager (14-15/12: no 1-phase switch live, simulation does switch)
+    pm: { w: phWant, r: String(phWhy).slice(0, 40), au: phAuto, fr: EV_PH_FRESH,
+        age: EV_PH_STATE.ts ? Math.round((now - Number(EV_PH_STATE.ts)) / 1000) : null,
+        el: phEligible, gm: phGridMode, pg: phPgFresh, rk: phRoomKw === null ? null : Math.round(phRoomKw * 10) / 10,
+        l1: phL1A, sw: phm.switches, dh: phDhwSoon, bl: phSafetyBlocked, s1: phm.since1 ? Math.round((now - phm.since1) / 1000) : 0 }
 });
 let batteryReason = 'Normal logic';
 let solarReason = 'Normal logic';

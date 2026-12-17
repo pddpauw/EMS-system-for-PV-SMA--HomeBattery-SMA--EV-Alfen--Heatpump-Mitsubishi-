@@ -1,6 +1,6 @@
 # EMS decision tree
 
-_Extracted from the header of the Engine function node (`src/ems/ems_decision_engine_unified_battery_modes_v3.js`), state of EMS v4.12.3 (14 Dec 2026)._
+_Extracted from the header of the Engine function node (`src/ems/ems_decision_engine_unified_battery_modes_v3.js`), state of EMS v4.12.6 (17 Dec 2026)._
 
 Why this block: so we keep knowing WHY the EMS does something. Every rule
 below names the reason (user rule, measurement, incident) behind it. When a
@@ -43,6 +43,8 @@ The Engine runs every 5 s and decides, in this order:
 - v4.12.3: the 10-min rest between switches runs from the last real register change (it ran from the
   request itself, so the 1-phase wish lasted one cycle and was never written: 14/12 05:01); a wish is
   held until it is done or no longer fits.
+- v4.12.6: no new switch to 1 phase while a hot-water run is on or planned to start within 15 min
+  (17/12 00:51: switched as the heat pump ramped up; the run then took all room).
 - v4.12.0 SMART EV: between planned quarters it also charges from PV surplus (ev_smart_pv).
 - Alfen Modbus: ~1x/day the Alfen drops the TCP session; the watchdog forces a
   reconnect with an emptied queue after 25 s without a valid state (v4.6.2,

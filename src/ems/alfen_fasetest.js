@@ -1,5 +1,5 @@
 // Node-RED function node "Alfen fasen (test + automatisch)" (id aft_fn)
-// Alfen 1/3-phase v2 (v4.12.0, 12 Dec 2026): manual test tool + actuator for the Engine's phase manager.
+// Alfen 1/3-phase v2.1 (v4.12.5, 16 Dec 2026; v2 = v4.12.0): manual test tool + actuator for the Engine's phase manager.
 // Live test 12/12: register write fc 6 confirmed in < 1 s; 3->1 ~70 s charging pause, 1->3 ~15 s, no reboot.
 // Engine -> flow 'ev_phase_request_v1' {want 1|3, ts, reason}; this node writes register 1215 when the wish
 // differs from the register (max 1 automatic write per 60 s) and publishes flow 'alfen_phases_v1'
@@ -29,6 +29,12 @@ const st = context.get('st') || { phases: null, phasesTs: 0, readTs: 0, readReqT
     lastSampleTs: 0, lastCardTs: 0, lastCardKey: '', warn: '', phys: null, fc: 6,
     auto: true, lastAutoTs: 0, safetyTs: 0 };
 if (st.auto === undefined) st.auto = true;   // upgrade from v1 state
+// v4.12.5 (16/12): fields that v1 state lacked. lastAutoTs undefined -> 'now - undefined' = NaN ->
+// the automatic write was never allowed (14-16/12: Engine asked 1 phase for up to 1.8 h, nothing written).
+if (!Number.isFinite(st.lastAutoTs)) st.lastAutoTs = 0;
+if (!Number.isFinite(st.safetyTs)) st.safetyTs = 0;
+if (typeof st.warn !== 'string') st.warn = '';
+if (!Number.isFinite(st.lastRefuseLogTs)) st.lastRefuseLogTs = 0;
 const mem = context.get('mem') || [];
 const out = [null, null, null, null];
 const files = [];
@@ -118,7 +124,8 @@ const autoWants1 = st.auto !== false && reqFresh && req.want === 1;
 if (st.auto !== false && reqFresh && !snap.manual && (st.phases === 1 || st.phases === 3) && req.want !== st.phases &&
     !st.pending && now - st.lastAutoTs >= AUTO_WRITE_GAP_MS) {
     if (req.want === 1 && snap.iGrid[0] !== null && snap.iGrid[0] > AUTO_L1_MAX_A) {
-        if (st.warn.indexOf('automatisch') < 0) log('refused', { action: 'auto1', reason: 'L1 ' + snap.iGrid[0] + ' A' });
+        // v4.12.5: log a refusal at most every 10 min (was only once until the warning was cleared)
+        if (now - st.lastRefuseLogTs >= 10 * 60000) { st.lastRefuseLogTs = now; log('refused', { action: 'auto1', reason: 'L1 ' + snap.iGrid[0] + ' A' }); }
         st.warn = 'automatisch 1 fase uitgesteld: net L1 ' + snap.iGrid[0] + ' A';
     } else {
         st.lastAutoTs = now; st.warn = '';
