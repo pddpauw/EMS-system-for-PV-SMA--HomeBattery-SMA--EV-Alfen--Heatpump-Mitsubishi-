@@ -37,7 +37,7 @@
     <tr><th>Klaar tegen</th><th>Gepland</th><th>stand</th><th>c/kWh</th><th>oude tijd</th><th>Status</th></tr>
     <tr v-for="(p, $index) in (d?.plans || [])" :key="$index">
       <td>{{ p?.key?.slice(5,10)?.split('-')?.reverse()?.join('/') }} {{ p?.dl }}</td>
-      <td>{{ p?.fallback ? 'bij opening' : (p?.start + '–' + p?.end) }}<span v-if="p?.target>45"> · {{ p?.target }} °C<span v-if="p?.legio"> (legionella)</span></span></td>
+      <td>{{ p?.fallback ? 'bij opening' : (p?.start + '–' + p?.end) }}<span v-if="p?.target>45"> · {{ p?.target }} °C<span v-if="p?.legio"> (legionella)</span></span><br v-if="p?.status=='gepland' && p?.tankExp!=null"><small v-if="p?.status=='gepland' && p?.tankExp!=null" style="opacity:.7">boiler bij start ±{{ Math.round(p?.tankExp) }} °C</small></td>
       <td>{{ p?.mode=='eco' ? 'Eco' : 'Normaal' }}</td>
       <td>{{ p?.avg==null ? '–' : p?.avg?.toFixed(1) }}</td><td>{{ p?.baseAvg==null ? '–' : p?.baseAvg?.toFixed(1) }}</td>
       <td>{{ p?.status }}</td>

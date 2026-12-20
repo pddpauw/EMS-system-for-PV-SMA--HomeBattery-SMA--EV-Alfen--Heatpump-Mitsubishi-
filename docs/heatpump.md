@@ -82,7 +82,7 @@ CN105 on the FTC6, pin 1 at the top:
 
 ### Hot water
 
-- Two jobs per day: **ready by 05:00** (window 23:00–05:00) and **ready by 17:00** (window 10:00–17:00), 45 °C. For each job the planner picks the cheapest run of quarters in the window, using an *effective* price: the purchase price, or the injection price for the part the PV forecast says would otherwise be exported, divided by the expected COP. The run length is learned (tank rise per hour).
+- Two jobs per day: **ready by 05:00** (window 23:00–05:00) and **ready by 17:00** (window 10:00–17:00), 45 °C. For each job the planner picks the cheapest run of quarters in the window, using an *effective* price: the purchase price, or the injection price for the part the PV forecast says would otherwise be exported, divided by the expected COP. The run length is learned (tank rise per hour) and computed from the tank temperature **expected at the start**: the planner learns the mean tank drop per quarter of the day (weekday / weekend, showers included), so the afternoon run after the morning showers is known to be long already at night, and a run does not start just before the expected showers of its window (since v4.12.7).
 - A job is skipped when the tank is already within 3 K of the target, and on an extreme-price window.
 - **PV boost** to 55 °C when the house really exports > 5 kW for 10 min in the afternoon.
 - **Legionella** once a week with the compressor only (no electric heater): 55 °C at the tank sensor, then ≥ 54 °C for 60 min, on the warmest afternoon 6–8 days after the last success. Since v4.12.0 it also waits a day when tomorrow afternoon is clearly sunnier (≥ 3 kWh more PV and ≥ 1.5×). Day 8 is a hard limit.

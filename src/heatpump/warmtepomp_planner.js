@@ -20,6 +20,10 @@
 // electric heater): 55 °C at the tank sensor, then >= 54 °C for 60 min, on the warmest
 // afternoon 6-8 days after the last success, within the 8 kW quarter-hour cap.
 //
+// v4.12.7 (user 19/12): each run is planned with the tank temperature EXPECTED at its start, from
+// a learned hot-water draw profile (mean drop per quarter of the day, weekday / weekend), so the
+// afternoon run after the morning showers is known to be long already at night (battery reserve).
+//
 // Inputs: topic 'tick' (every 15 s), topic 'cmd' (dashboard, payload.action)
 // Outputs: [0] desired state -> writer, [1] dashboard
 // State: context store 'file' (survives restart and deploy).
@@ -114,6 +118,7 @@ const CFG_DEFAULT = {
     dhwModeSel: 'auto',     // 'auto' (Eco from dhwEcoMinOut), 'eco', 'normal'
     dhwEcoMinOut: -3,       // auto: Eco when the outside temperature at the start is >= this
     dhwCopPlan: true,       // choose the run on price / expected COP (instead of price only)
+    dhwDrawPlan: true,      // v4.12.7: plan with the expected tank temperature (learned draws)
     dhwNormalLiftK: 14,     // flow above the tank target during a run (measured ~14 K in Normal)
     dhwEcoLiftK: 8,         // assumed for Eco (lower flow temperature); only used to rank quarters
     dhwBaseCop: 1.45,       // savings baseline: the old FTC runs (Normal) measured COP 1.25-1.53 on 25-26/11
@@ -173,6 +178,65 @@ const linkOk = eco.lastRx && NOW - eco.lastRx < 3 * 60000 && v.link === 'ok';
 const tank = n(v.dhwTemp);
 const status = v.status || '';
 const dhwActive = status === 'dhw' || status === 'legionella';
+
+// ---------------------------------------------------------------- hot-water draw profile (v4.12.7)
+// The tank sensor drops when the family showers (log 6-19/12: every morning from ~48 to 15-20 °C,
+// weekdays ~06:00-09:30, weekend ~08:30-11:00; a smaller draw most evenings). The planner learns the
+// mean drop per quarter of the day (weekday / weekend, EWMA 0.3 per day, standby loss included) and
+// plans every run with the tank temperature EXPECTED at its start. 19/12: the afternoon run was
+// planned short at night (tank 48 °C); only after the showers (09:30, 20 °C) did it become a 45 min
+// run, and the EMS charged its battery reserve (peak cap) at 23.5-24.4 c instead of 20.7 c at 06:00.
+// Not learned: quarters with hot water (run, 3-way valve), no link, holiday mode.
+// Seed: ecodan log 25/11-18/12 (18 weekdays, 6 weekend days).
+const DRAW_SEED_WK = [0.1, 0, 0, 0, 0, 0, 0, 0.1, 0, 0.1, 0, 0.2, 0, 0, 0.1, 0.2, 0.1, 0.2, 0.1, 0.3, 0.1, 0.3, 0.4, 0.2, 0.1, 0.4, 2.9, 0.3, 1.9, 1.8, 0.3, 1.2, 7.1, 2.8, 2.5, 1.2, 0, 2.9, 5.1, 0, 0, 0, 0.1, 0, 0.1, 0.1, 0, 0, 0, 0.2, 0, 0, 0.2, 0.2, 0.1, 0.2, 0.1, 0.3, 0.2, 0.1, 0.3, 0.2, 0.1, 0.3, 0.1, 0.1, 0.2, 0.3, 1, 0.2, 2.2, 0.7, 0.8, 0.7, 0.6, 0.7, 0.5, 0.5, 1.6, 3.3, 0.2, 0.1, 1.7, 0.8, 0.3, 0.1, 1.9, 2, 0.3, 1.8, 0.1, 0, 0, 0, 0, 0];
+const DRAW_SEED_WE = [0.1, 0.2, 0.1, 0, 0.1, 0.1, 0.2, 0, 0.1, 0.1, 0.1, 0.1, 0.1, 0, 0.1, 0, 0, 0.5, 0, 0, 0, 0, 0.3, 0.1, 0.3, 0.4, 0.2, 0.1, 0.2, 0.3, 0.2, 0, 0.1, 0.1, 0, 3.6, 1.7, 5.4, 2, 5.1, 3, 0.2, 4.4, 5.7, 2.9, 0.2, 0, 0, 0.2, 0, 0.1, 0, 0, 0.5, 0.3, 0.1, 0.1, 0.1, 0.2, 0.1, 0.1, 0.3, 0.9, 1.2, 0.2, 0.4, 0.3, 0.1, 0.5, 2.7, 2.9, 1.7, 0.5, 1.6, 0.6, 0.2, 0.3, 4.9, 0.4, 0.6, 3.5, 1, 0.7, 0.1, 4, 0, 0.1, 0, 0.1, 0, 0, 0, 0.1, 0, 0.1, 0];
+const DRAW_ALPHA = 0.3, DRAW_FLOOR = 15, DRAW_MIN_Q = 72, DRAW_LATE_K = 8;
+const qIdx = ts => { const d = new Date(ts); return d.getHours() * 4 + Math.floor(d.getMinutes() / 15); };
+const isWe = ts => { const d = new Date(ts).getDay(); return d === 0 || d === 6; };
+const drawOk = x => x && x.v === 1 && Array.isArray(x.wk) && x.wk.length === 96 && Array.isArray(x.we) && x.we.length === 96;
+const DR = st.draw = drawOk(st.draw) ? st.draw : { v: 1, wk: DRAW_SEED_WK.slice(), we: DRAW_SEED_WE.slice(), days: { wk: 0, we: 0 }, q: null, day: null };
+DR.days = DR.days || { wk: 0, we: 0 };
+function drawFold(day) {
+    const k = Object.keys(day.d);
+    if (k.length < DRAW_MIN_Q) return;
+    const prof = day.we ? DR.we : DR.wk;
+    for (const i of k) prof[i] = Math.round(((1 - DRAW_ALPHA) * prof[i] + DRAW_ALPHA * day.d[i]) * 100) / 100;
+    DR.days[day.we ? 'we' : 'wk']++;
+}
+{
+    const qs = Math.floor(NOW / Q) * Q;
+    const busy = dhwActive || v.threeWay === 'on' || !!st.run || !linkOk || tank === null || st.mode === 'VAKANTIE';
+    if (DR.q && DR.q.s !== qs) {
+        // close the previous quarter: drop = tank at its start - tank at the start of this one
+        if (DR.q.s === qs - Q && !DR.q.dirty && !busy && DR.q.T0 !== null && NOW - qs < 3 * 60000) {
+            const dk = dkey(DR.q.s);
+            if (!DR.day || DR.day.date !== dk) {
+                if (DR.day) drawFold(DR.day);
+                DR.day = { date: dk, we: isWe(DR.q.s), d: {} };
+            }
+            DR.day.d[qIdx(DR.q.s)] = Math.round(Math.max(0, DR.q.T0 - tank) * 10) / 10;
+        }
+        DR.q = null;
+    }
+    if (!DR.q) DR.q = { s: qs, T0: busy || NOW - qs >= 3 * 60000 ? null : tank, dirty: busy || NOW - qs >= 3 * 60000 };
+    else if (busy) DR.q.dirty = true;
+}
+// expected drop of the tank temperature (K) between two moments
+function drawK(fromTs, toTs) {
+    if (!cfg.dhwDrawPlan || !(toTs > fromTs)) return 0;
+    let sum = 0;
+    for (let t = Math.floor(fromTs / Q) * Q; t < toTs; t += Q) {
+        const a = Math.max(t, fromTs), b = Math.min(t + Q, toTs);
+        sum += (Number((isWe(t) ? DR.we : DR.wk)[qIdx(t)]) || 0) * (b - a) / Q;
+    }
+    return sum;
+}
+// expected tank temperature at ts: never above now, never below DRAW_FLOOR (unless already lower)
+function tankAt(ts) {
+    if (tank === null) return null;
+    const k = drawK(NOW, ts);
+    return k > 0 ? Math.max(Math.min(tank, DRAW_FLOOR), Math.round((tank - k) * 10) / 10) : tank;
+}
 
 // ---------------------------------------------------------------- outside temperature + learning (v4.4)
 // The gate sensor (tab outdoor_poort_out, global 'buiten_poort') is more reliable than the
@@ -312,13 +376,19 @@ function plan(job) {
     const finishMin = legio ? Math.max(cfg.finishMarginMin, cfg.legioHoldMin) : cfg.finishMarginMin;
     const reason = legio ? 'legio' : 'plan';
     const first = Math.max(job.from, Math.floor(NOW / Q) * Q);
-    let best = null, xpHit = false;
+    let best = null, xpHit = false, lateHit = false;
     // v4.2: per start time its own mode (outside temperature) and duration; score =
     // price per kWh of HEAT (effective price / expected COP) when dhwCopPlan is on
+    // v4.12.7: duration from the tank temperature expected at t; no start before the expected
+    // showers of this window (>= DRAW_LATE_K still to come before the deadline: the water heated now
+    // would be gone, and at the start the full tank would mark the run 'not needed'), unless
+    // no other moment is left (second pass)
+    for (let pass = 0; pass < 2 && !(pass === 1 && (best || !lateHit)); pass++)
     for (let t = Math.ceil(job.from / Q) * Q; t <= job.dl; t += Q) {
         if (t < first) continue;
+        if (pass === 0 && cfg.dhwDrawPlan && drawK(t, job.dl) >= DRAW_LATE_K) { lateHit = true; continue; }
         const mode = dhwModeFor(t, reason);
-        const Dt = runQuarters(target, tank, mode);
+        const Dt = runQuarters(target, tankAt(t), mode);
         if (t > job.dl - finishMin * 60000 - Dt * Q) continue;
         if (XP) { let hit = false; for (let i = 0; i < Dt; i++) if (xpAt(t + i * Q)) hit = true; if (hit) { xpHit = true; continue; } }
         const a = avgPrice(t, Dt, true);
@@ -334,7 +404,7 @@ function plan(job) {
     // v4.10.0: every possible moment falls in an extreme-price quarter -> skip this run
     if (!best && xpHit) return { start: first, end: first, quarters: 0, avg: null, baseAvg: null, target: target, legio: legio, fallback: false,
         pvShare: 0, mode: dhwModeFor(first, reason), cop: null, skipX: true };
-    const D = best ? best.D : runQuarters(target, tank, dhwModeFor(first, reason));
+    const D = best ? best.D : runQuarters(target, tankAt(first), dhwModeFor(first, reason));
     const baseAvg = avgPrice(job.base, D, job.kind === 'afternoon');
     // afternoon run mostly on PV that would be exported: store extra heat (55 °C)
     let pvShare = 0;
@@ -349,7 +419,7 @@ function plan(job) {
     }
     const cop = Math.round(dhwCop(best.start, best.mode, tgt) * 10) / 10;
     return { start: best.start, end: best.start + D * Q, quarters: D, avg: best.avg, baseAvg: baseAvg, target: tgt, legio: legio, fallback: !!best.fallback, pvShare: pvShare,
-        mode: best.mode, cop: cop };
+        mode: best.mode, cop: cop, tankExp: tankAt(best.start) };
 }
 
 // ---------------------------------------------------------------- runs
@@ -579,6 +649,7 @@ if (msg.topic === 'cmd' && msg.payload && typeof msg.payload === 'object') {
         }
         if (n(c.cfg.dhwEcoMinOutDelta) !== null) cfg.dhwEcoMinOut = Math.max(-15, Math.min(10, cfg.dhwEcoMinOut + n(c.cfg.dhwEcoMinOutDelta)));
         if (typeof c.cfg.dhwCopPlan === 'boolean') cfg.dhwCopPlan = c.cfg.dhwCopPlan;
+        if (typeof c.cfg.dhwDrawPlan === 'boolean') { cfg.dhwDrawPlan = c.cfg.dhwDrawPlan; log('verwacht tapwaterverbruik in de planning ' + (cfg.dhwDrawPlan ? 'AAN' : 'UIT')); }
         if (typeof c.cfg.dayPlan === 'boolean') { cfg.dayPlan = c.cfg.dayPlan; log('dagplanning ' + (cfg.dayPlan ? 'AAN' : 'UIT')); }
         if (c.cfg.office && typeof c.cfg.office === 'object') {
             const o = c.cfg.office;
@@ -714,9 +785,9 @@ let waitNote = null;
 for (const job of jobs) {
     const J = st.jobs[job.key] = st.jobs[job.key] || { kind: job.kind, status: 'gepland', base: job.base };
     const p = plan(job);
-    J.plan = { start: p.start, end: p.end, avg: r1(p.avg), baseAvg: r1(p.baseAvg), target: p.target, legio: p.legio, fallback: p.fallback, mode: p.mode };
+    J.plan = { start: p.start, end: p.end, avg: r1(p.avg), baseAvg: r1(p.baseAvg), target: p.target, legio: p.legio, fallback: p.fallback, mode: p.mode, tankExp: r1(p.tankExp) };
     planView.push({ key: job.key, kind: job.kind, status: J.status, start: hm(p.start), end: hm(p.end),
-        avg: r1(p.avg), baseAvg: r1(p.baseAvg), target: p.target, legio: p.legio, fallback: p.fallback, dl: hm(job.dl), mode: p.mode, cop: p.cop });
+        avg: r1(p.avg), baseAvg: r1(p.baseAvg), target: p.target, legio: p.legio, fallback: p.fallback, dl: hm(job.dl), mode: p.mode, cop: p.cop, tankExp: r1(p.tankExp) });
     if (st.mode !== 'EMS' || J.status !== 'gepland') continue;
     if (p.skipX) {
         J.status = 'overgeslagen'; J.xp = true;
@@ -1393,7 +1464,7 @@ const dash = {
     legio: legioView(), xp: xpView(),
     cfg: { dhwTarget: cfg.dhwTarget, pvBoost: cfg.pvBoost, legionella: cfg.legionella, heatEms: cfg.heatEms, heatPrice: cfg.heatPrice, curveOffset: cfg.curveOffset,
         haardBlock: cfg.haardBlock, antiCycle: cfg.antiCycle, softWarm: cfg.softWarm, dayPlan: cfg.dayPlan, dayDipK: r1(cfg.dayDipK), bandUpK: r1(cfg.bandUpK),
-        dhwModeSel: cfg.dhwModeSel, dhwEcoMinOut: cfg.dhwEcoMinOut, dhwCopPlan: cfg.dhwCopPlan, schedOn: cfg.sched.on, nightPlan: cfg.nightPlan,
+        dhwModeSel: cfg.dhwModeSel, dhwEcoMinOut: cfg.dhwEcoMinOut, dhwCopPlan: cfg.dhwCopPlan, dhwDrawPlan: cfg.dhwDrawPlan, drawDays: DR.days, schedOn: cfg.sched.on, nightPlan: cfg.nightPlan,
         refill: { on: cfg.refill.on, below: cfg.refill.below, hours: cfg.refill.hours, until: cfg.refill.until ? (dkey(cfg.refill.until) === dkey(NOW) ? '' : ['zo', 'ma', 'di', 'wo', 'do', 'vr', 'za'][new Date(cfg.refill.until).getDay()] + ' ') + hm(cfg.refill.until) : null } },
     heat: { active: heatActive, mode: v.heatingMode || null, z1Flow: n(v.z1Flow), target: heatTarget, sent: H_.sent, tset: tset,
         curve: r1(curveFlow), p: r1(pPart), i: r1(H_.i), price: pricePart, block: H_.block, blockAct: v.blockHeat, toutAvg: r1(H_.toutAvg),
