@@ -2,6 +2,12 @@
 
 Short history of the EMS. Dates are 2026.
 
+## v4.12.7 — 19 Dec
+- Hot-water runs are planned with the tank temperature **expected at their start**, not the temperature now. The planner learns the mean tank drop per quarter of the day (weekday and weekend apart; EWMA 0.3 per day; seeded from the log of 25 Nov–18 Dec, every morning ~48 → 15–20 °C from showers). Quarters with a hot-water run, the 3-way valve on hot water, no link or holiday mode are not learned.
+- Why: on 19 Dec the afternoon run was planned at night as a short one (tank 48 °C). Only after the showers (09:30, 20 °C) did it become a 45–60 min run, and the battery reserve for the peak cap was charged at 23.5–24.4 c instead of 20.7 c at 06:00. Replayed with the new planner: the long run is known at 05:45, and the reserve (4.9 kWh) is charged from 04:45 at 20.8 c on average.
+- A run no longer starts before the showers expected in its window (≥ 8 K of drop still to come before the deadline), unless no other moment is left; on weekends the afternoon run moves to after ~11:00.
+- Switch `dhwDrawPlan` (default on); off = exactly the old planning. The heat-pump dashboard shows "boiler bij start ±.. °C" under each planned run.
+
 ## v4.12.6 — 17 Dec
 - First automatic 1-phase switch live on 17 Dec 00:51 (confirmed by the charger in 0.8 s; back to 3 phases at 01:08 in 1.2 s). But it fell on the start of a planned hot-water run: the heat pump ramped up, the room under the peak cap went from 3.4 to −3 kW and the car charged ±5 s on 1 phase. Now there is no new switch to 1 phase while a hot-water run is on (`wp_status`) or planned to start within 15 min (`wp_forecast`). Heating with a steady room still switches. Diagnostics: `ev.pm.dh` in the 24 h history.
 
