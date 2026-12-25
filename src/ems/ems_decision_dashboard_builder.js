@@ -30,14 +30,14 @@ const NL_RE = [
     [/SMART EV: waiting \(TARGET_REACHED\)/g, 'Smart: doel-laadstand bereikt'],
     [/SMART EV: waiting \(WAIT_FIRST_SOC\)/g, 'Smart: wacht op de laadstand van de auto'],
     [/SMART EV: waiting \((WAITING|PLANNED)?\)/g, 'Smart: wacht op een goedkoper kwartier'],
-    [/PRICE EV: (waiting|not charging) \(PRICE_UNKNOWN\)/g, 'Prijs: geen prijs voor dit kwartier'],
-    [/PRICE EV: (waiting|not charging) \(NO_PLAN\)/g, 'Prijs: geen actuele planning → niet laden'],
-    [/PRICE EV: not charging \(WAITING\)/g, 'Prijs: wacht op een prijs onder de drempel'],
-    [/PRICE EV: ([\d.-]+) <= ([\d.-]+) c\/kWh -> charging/g, 'Prijs: $1 ≤ $2 c/kWh → laden'],
-    [/PRICE EV: not charging \((\w+)\)/g, 'Prijs: laadt niet ($1)'],
-    [/PRICE EV: charging \(([\d.-]+) <= ([\d.-]+) c\/kWh\)/g, 'Prijs: laden ($1 ≤ $2 c/kWh)'],
-    [/PRICE EV: waiting \((\w+), ([\d.-]+) > ([\d.-]+) c\/kWh\)/g, 'Prijs: wacht ($2 > $3 c/kWh)'],
-    [/PRICE EV: waiting \((\w+)\)/g, 'Prijs: wacht ($1)'],
+    [/PRICE EV: (waiting|not charging) \(PRICE_UNKNOWN\)/g, 'Smart·prijs: geen prijs voor dit kwartier'],
+    [/PRICE EV: (waiting|not charging) \(NO_PLAN\)/g, 'Smart·prijs: geen actuele planning → niet laden'],
+    [/PRICE EV: not charging \(WAITING\)/g, 'Smart·prijs: wacht op een prijs onder de drempel'],
+    [/PRICE EV: ([\d.-]+) <= ([\d.-]+) c\/kWh -> charging/g, 'Smart·prijs: $1 ≤ $2 c/kWh → laden'],
+    [/PRICE EV: not charging \((\w+)\)/g, 'Smart·prijs: laadt niet ($1)'],
+    [/PRICE EV: charging \(([\d.-]+) <= ([\d.-]+) c\/kWh\)/g, 'Smart·prijs: laden ($1 ≤ $2 c/kWh)'],
+    [/PRICE EV: waiting \((\w+), ([\d.-]+) > ([\d.-]+) c\/kWh\)/g, 'Smart·prijs: wacht ($2 > $3 c/kWh)'],
+    [/PRICE EV: waiting \((\w+)\)/g, 'Smart·prijs: wacht ($1)'],
     [/SMART EV: no fresh plan(,| ->) charging \(safe default\)/g, 'Smart: geen actuele planning → veilig laden'],
     [/SMART EV: planned quarter \((\w*)\)/g, 'Smart: gepland laadkwartier ($1)'],
     [/SMART EV: charging \((\w*)\)/g, 'Smart: laden ($1)'],
@@ -111,7 +111,8 @@ const NL_RE = [
 ];
 const NL_STATE = { CHARGING: 'laden', WAITING: 'wachten', PRICE_UNKNOWN: 'prijs onbekend', NOT_ACTIVE: 'niet actief',
     NO_PLAN: 'geen planning', DEADLINE_PASSED: 'tijdstip voorbij', FALLBACK_NO_SOC: 'geen laadstand, veilig laden',
-    TARGET_REACHED: 'doel bereikt', WAIT_FIRST_SOC: 'wacht op laadstand', PLANNED: 'gepland', PRICE_READY: 'klaar' };
+    TARGET_REACHED: 'doel bereikt', WAIT_FIRST_SOC: 'wacht op laadstand', PLANNED: 'gepland', PRICE_READY: 'klaar',
+    FULL: 'vol' };   // v4.13 SMART · prijs
 // legacyDrop = true: oude batterijteksten weglaten (nieuwe batterijmodi)
 function nlText(t, legacyDrop) {
     let s = String(t ?? '');
@@ -218,4 +219,3 @@ msg.payload = {
 };
 
 return msg;
-

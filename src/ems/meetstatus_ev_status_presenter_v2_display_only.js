@@ -125,10 +125,14 @@ function reasonNl(r) {
     if (/^SMART EV: waiting \(WAIT_FIRST_SOC/.test(r)) return 'Smart: wacht op de laadstand van de wagen';
     if (/^SMART EV: waiting/.test(r)) return 'Smart: wacht op een goedkoper kwartier';
     if (/^SMART EV: no fresh plan/.test(r)) return 'Smart: geen actuele planning → veilig laden';
-    if (/^PRICE EV: charging/.test(r)) return 'Prijs-laden: prijs onder de drempel → laden';
-    if (/^PRICE EV: waiting \(PRICE_UNKNOWN/.test(r)) return 'Prijs-laden: geen prijs voor dit kwartier';
-    if (/^PRICE EV: waiting \(NO_PLAN/.test(r)) return 'Prijs-laden: geen actuele planning → niet laden';
-    if (/^PRICE EV: waiting/.test(r)) return 'Prijs-laden: wacht op een prijs onder de drempel';
+    if (/^EV paused: battery in SMA AUTO fallback/.test(r)) return 'Gepauzeerd: batterij in noodstand (SMA AUTO), anders zou ze de wagen laden';
+    if (/^PRICE EV: charging/.test(r)) return 'Smart·prijs: goedkoopste kwartier onder de grens → laden';
+    if (/^PRICE EV: waiting \(PRICE_UNKNOWN/.test(r)) return 'Smart·prijs: geen prijs voor dit kwartier';
+    if (/^PRICE EV: waiting \(NO_PLAN/.test(r)) return 'Smart·prijs: geen actuele planning → niet laden';
+    if (/^PRICE EV: waiting \(FULL/.test(r)) return 'Smart·prijs: wagen vol';
+    if (/^PRICE EV: waiting \(PLANNED/.test(r)) return 'Smart·prijs: gepland in de goedkoopste kwartieren';
+    if (/^PRICE EV: waiting \(WAIT_FIRST_SOC/.test(r)) return 'Smart·prijs: wacht op de laadstand van de wagen';
+    if (/^PRICE EV: waiting/.test(r)) return 'Smart·prijs: wacht op een prijs onder de grens';
     if (/^Manual EV/.test(r)) return 'Handmatig' + kwTxt(r.match(/[\d.]+kW/));
     if (/^Timer EV/.test(r)) return 'Timer EV' + kwTxt(r.match(/[\d.]+kW/));
     if (/^Solar EV: waiting/.test(r)) return 'PV-overschot: wacht op voldoende overschot';
@@ -147,9 +151,9 @@ function chosenText() {
     if (!s.ev_enabled && evConnected) return 'laden uitgeschakeld';
     const on = k => s[k] === true || s[k + '_pre_disconnect'] === true;
     if (on('ev_manual')) return 'Handmatig ' + String(s.ev_manual_kw ?? '?').replace('.', ',') + ' kW';
-    if (on('ev_smart')) return 'Smart ' + (s.ev_smart_target_soc ?? '?') + ' %' +
+    if (on('ev_smart')) return 'Smart·doel ' + (s.ev_smart_target_soc ?? '?') + ' %' +
         (Number(s.ev_smart_ready_ts) > 0 ? ' tegen ' + new Date(Number(s.ev_smart_ready_ts)).toLocaleString('nl-BE', { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : '');
-    if (on('ev_price')) return 'Prijs ≤ ' + String(s.ev_price_threshold_c ?? '?').replace('.', ',') + ' c';
+    if (on('ev_price')) return 'Smart·prijs ≤ ' + String(s.ev_price_threshold_c ?? '?').replace('.', ',') + ' c';
     if (on('ev_solar')) return 'PV-overschot';
     return 'geen modus (alleen automatisch bij negatieve prijs)';
 }
@@ -222,4 +226,3 @@ function gate(name, obj) {
     return { payload: obj };
 }
 return [gate('meet', meet), gate('ev', ev)];
-

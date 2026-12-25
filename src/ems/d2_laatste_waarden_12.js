@@ -1,12 +1,12 @@
-// Node-RED function node "D2 laatste waarden (12)" (id d2s_vc_8dad7f9be4206a88)
+// Node-RED function node "D2 laatste waarden (13)" (id d2s_vc_8dad7f9be4206a88)
 // =====================================================================
-// Dashboard 2.0: last value of every control on this flow tab (v7)
+// Dashboard 2.0: last value of every control on this flow tab (v7; EMS v4.13: EV sliders -> dropdowns, + "Wagen")
 // in : tagged messages (msg._d2k = control) from the flows, the old dashboard and the new one;
 //      msg._d2cache = page view -> show every remembered value again.
 // out: one output per control (new dashboard only). Own changes of the new dashboard
 //      (msg._client) are only remembered, not sent back.
 // =====================================================================
-const K = {"13b94e918ed07fdf": [0, "switch", true, false], "49249dda18baaddf": [1, "slider", null, null], "af33c8e01b400011": [2, "slider", null, null], "c76cd17684654a1e": [3, "slider", null, null], "cc4a24d1bbff000b": [4, "slider", null, null], "ems344_ready": [5, "dropdown", null, null], "ems344_soc": [6, "slider", null, null], "ems344_thr": [7, "slider", null, null], "ems_holiday_switch_001": [8, "switch", true, false], "evop_switch": [9, "switch", true, false], "evreimb_slider_v1": [10, "slider", null, null], "smexp_switch_v1": [11, "switch", true, false]};          // control -> [output, kind, on, off]
+const K = {"13b94e918ed07fdf": [0, "switch", true, false], "49249dda18baaddf": [1, "dropdown", null, null], "af33c8e01b400011": [2, "slider", null, null], "c76cd17684654a1e": [3, "slider", null, null], "cc4a24d1bbff000b": [4, "slider", null, null], "ems344_ready": [5, "dropdown", null, null], "ems344_soc": [6, "dropdown", null, null], "ems344_thr": [7, "dropdown", null, null], "ems_holiday_switch_001": [8, "switch", true, false], "evop_switch": [9, "switch", true, false], "evreimb_slider_v1": [10, "slider", null, null], "smexp_switch_v1": [11, "switch", true, false], "evcar_v1": [12, "dropdown", null, null]};          // control -> [output, kind, on, off]
 const IDS = Object.keys(K);
 const v = context.get('v') || {};
 function seed(k) {

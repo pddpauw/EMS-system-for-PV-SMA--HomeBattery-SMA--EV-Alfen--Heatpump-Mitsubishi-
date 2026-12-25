@@ -2,6 +2,26 @@
 
 Short history of the EMS. Dates are 2026.
 
+## v4.14.0 — 25 Dec
+- **Price outlook D+2..D+5** on the control page (card *Prijsindicatie komende dagen*): expected all-in price per hour for the 4 days after the known day-ahead prices, classified cheap / average / expensive (±8 % vs the all-in mean of the last 7 days), cheapest 3-hour block per day, uncertainty band. Indicative only: no decision uses it yet.
+- Model: gradient-boosted trees (one per lead day) on the price level of the last 7 days, calendar/holidays and Open-Meteo weather forecasts (wind 100 m, solar radiation, temperature at 6 points in BE/NL/DE/FR). Trained on ENTSO-E BE prices 2015–2026; backtest with monthly retrain (2026): MAE 28–35 €/MWh vs 44 for "same as last week". Exported as JSON trees, predicted in plain Python on the Pi (06:40 and 14:40). Scripts: [`tools/prices/forecast/`](../tools/prices/forecast/).
+
+## v4.13.3 — 25 Dec
+- Fix: during the battery's SMA AUTO fallback (data block, Modbus write fault latched, failsafe) the inverter covers all house load from the battery, the car included. On 25 Dec 01:29–01:44 (write fault latched) the battery fed the EV with up to 5 kW (±0.9 kWh). The EV now pauses after 15 s of fallback and resumes 30 s after normal control returns. Exception: manual mode with "battery may support the EV" on. The EV card says "Gepauzeerd: batterij in noodstand".
+
+## v4.13.2 — 24 Dec
+- **ENTSO-E as backup price source.** Energy-Charts returned 503 for tomorrow's prices (24 Dec). When the Energy-Charts request fails, `tools/prices/ems_entsoe_prijs.py` fetches the BE day-ahead prices (A44, 15 min) from the ENTSO-E Transparency API and returns them in the Energy-Charts format to the same parser (same all-in formula). Token in `ems_geheim.json` (`entsoe_token`). Confirmed live on 24 Dec 15:51.
+
+## v4.13.1 — 24 Dec
+- Car recognition: a Tesla that says "plugged in" but is not at home (position vs `HOME_LAT`/`HOME_LON`, only yes/no kept) → Mercedes. Check afterwards: the SoC of the recognised car must rise with the kWh of the charger, otherwise the other car is read and the EMS switches once, or shows "ONZEKER". See [docs/ev-cars.md](ev-cars.md).
+
+## v4.13.0 — 23 Dec
+- **Second car (Tesla Model Y)** next to the Mercedes EQB, both read through the evcc CLI ([docs/ev-cars.md](ev-cars.md)). Automatic recognition of the car at the charger, dropdown to override, per-car capacity, "T 55%" / "M 72%" in the power flow. Read rhythm keeps the paid Tesla Fleet API cheap.
+- **SMART PRIJS** (new default on every connection): fill the car to its own limit in the cheapest known quarters, never above the price threshold. SMART DOEL = the old SMART (x % by a time). Sliders replaced by dropdowns.
+
+## v4.12.8 — 22 Dec
+- Heat-pump planner: in holiday mode, planned hot-water jobs no longer reach the Engine's peak reserve (the battery was charged to 93 % for runs that would not happen).
+
 ## v4.12.7 — 19 Dec
 - Hot-water runs are planned with the tank temperature **expected at their start**, not the temperature now. The planner learns the mean tank drop per quarter of the day (weekday and weekend apart; EWMA 0.3 per day; seeded from the log of 25 Nov–18 Dec, every morning ~48 → 15–20 °C from showers). Quarters with a hot-water run, the 3-way valve on hot water, no link or holiday mode are not learned.
 - Why: on 19 Dec the afternoon run was planned at night as a short one (tank 48 °C). Only after the showers (09:30, 20 °C) did it become a 45–60 min run, and the battery reserve for the peak cap was charged at 23.5–24.4 c instead of 20.7 c at 06:00. Replayed with the new planner: the long run is known at 05:45, and the reserve (4.9 kWh) is charged from 04:45 at 20.8 c on average.
