@@ -114,13 +114,13 @@
     </div>
     <!-- EV (car) — v3.3.15: laadstand van de wagen IN het icoon (zoals de batterij).
          Alleen als de wagen thuis ingeplugd is én de laadstand gelezen werd na het insteken. -->
-    <div style="grid-column:2 / span 2; grid-row:3; text-align:center; padding-bottom:6px; z-index:1;" :title="(evState()==='ok' ? 'Laadstand via Mercedes (evcc), gelezen na het insteken, ' + evApi?.ageMin + ' min oud' : (evState()==='wait' ? 'Laadstand wordt opgehaald' : (evState()==='err' ? 'Geen bruikbare laadstand' + (evApi?.lastError ? ': ' + evApi?.lastError : '') : '')))">
+    <div style="grid-column:2 / span 2; grid-row:3; text-align:center; padding-bottom:6px; z-index:1;" :title="(evState()==='ok' ? 'Laadstand ' + (evApi?.carName || 'wagen') + ' (evcc), gelezen na het insteken, ' + evApi?.ageMin + ' min oud' + (evApi?.estimated ? ' + geladen via laadpunt' : '') : (evState()==='wait' ? 'Laadstand wordt opgehaald' : (evState()==='err' ? 'Geen bruikbare laadstand' + (evApi?.lastError ? ': ' + evApi?.lastError : '') : '')))">
       <svg width="65" height="44" viewBox="0 0 65 44" :style="{'opacity': (!view?.EV_Connected ? 0.3 : 1)}">
         <path d="M17 17 L23 7 Q24 6 25.5 6 L41 6 Q42.5 6 43.5 7 L51 17" style="fill:none;stroke:#41536A;stroke-width:2;stroke-linejoin:round" />
         <rect x="5" y="16" width="56" height="17" rx="5" fill="#fff" stroke="#41536A" stroke-width="2" />
         <g v-if="evState()">
           <rect v-for="(i, $index) in ([]?.constructor(10) || [])" :key="$index" :x="(8.5 + $index*4.95)" y="19" width="4.2" height="11" rx="1" stroke="none" :fill="( evState()==='ok' ? ((evApi?.socPct > $index*10) ? '#8bc34a' : '#d8e8c3') : '#e5e7eb' )" />
-          <text x="33" y="29" font-size="12" text-anchor="middle" fill="#41536A" font-family="Arial" font-weight="bold">{{  evState()==='ok' ? (ngNum(evApi?.socPct, 0)) + '%' : (evState()==='wait' ? '…' : '?')  }}</text>
+          <text x="33" y="29" font-size="12" text-anchor="middle" fill="#41536A" font-family="Arial" font-weight="bold">{{  (evApi?.car && evState() ? evApi.car + ' ' : '') + (evState()==='ok' ? (ngNum(evApi?.socPct, 0)) + '%' : (evState()==='wait' ? '…' : '?'))  }}</text>
         </g>
         <circle cx="17" cy="36" r="5" fill="#fff" stroke="#41536A" stroke-width="2" />
         <circle cx="49" cy="36" r="5" fill="#fff" stroke="#41536A" stroke-width="2" />
@@ -211,7 +211,8 @@ export default {
   // (topic 'battery_mode_ui'). It must NEVER be treated as an energy sample.
   scope.modeUi=null;
   scope.modeStale=false;
-  // v3.3.14: EV-laadstand (Mercedes via evcc) IN het auto-icoon; topic 'ev_api_ui'. Alleen weergave;
+  // v3.3.14: EV-laadstand (via evcc) IN het auto-icoon; topic 'ev_api_ui'. Alleen weergave;
+  // v4.13: met de letter van de wagen ervoor (T = Tesla, M = Mercedes);
   // alleen getoond als de Alfen zegt dat de wagen thuis ingeplugd is.
   scope.evApi=null;
   let evApiReceivedAt=0;
@@ -391,4 +392,3 @@ export default {
           }
         }
 </style>
-

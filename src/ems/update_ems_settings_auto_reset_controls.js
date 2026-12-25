@@ -93,6 +93,17 @@ function applyEvMode(x, mode) {
     }
 }
 
+// v6 (EMS v4.13, 23/12/2026): two cars (Tesla + Mercedes). 'SMART · prijs' (key ev_price) is the
+// default mode: the Engine sets it again for every new connection (after unplugging).
+// ev_car_select: AUTO (recognised from the cars' own cable state) / T / M; back to AUTO after unplugging.
+if (!Number.isFinite(Number(s.ev_capacity_tesla_kwh)) || Number(s.ev_capacity_tesla_kwh) < 10) s.ev_capacity_tesla_kwh = 64;
+if (!['AUTO', 'T', 'M'].includes(s.ev_car_select)) s.ev_car_select = 'AUTO';
+if (s.ev_v413_default !== true) {
+    s.ev_v413_default = true;
+    const m0 = evModeOf(s);
+    if (m0 === 'NONE' || m0 === 'PRICE') applyEvMode(s, 'PRICE');
+}
+
 if (s.battery_ev_support_enabled === undefined) {
     s.battery_ev_support_enabled = false;
 }
@@ -171,6 +182,10 @@ else if (msg.topic === 'ev_mode') {
         applyEvMode(s, evModeOf(s) === req ? 'NONE' : req);
         flow.set('force_dashboard_refresh_ts', Date.now());
     }
+}
+else if (msg.topic === 'ev_car_select') {           // v6: dashboard 'Wagen' (string payload: before the generic string handler)
+    const v = String(p || '').toUpperCase();
+    if (['AUTO', 'T', 'M'].includes(v)) { s.ev_car_select = v; flow.set('force_dashboard_refresh_ts', Date.now()); }
 }
 
 // v3.3: one-time operator-requested recovery of a historical write timeout.
@@ -556,6 +571,10 @@ else if (msg.topic === 'ev_capacity_kwh') {
     const v = Number(p);
     if (Number.isFinite(v) && v >= 10 && v <= 200) s.ev_capacity_kwh = v;
 }
+else if (msg.topic === 'ev_capacity_tesla_kwh') {   // v6
+    const v = Number(p);
+    if (Number.isFinite(v) && v >= 10 && v <= 200) s.ev_capacity_tesla_kwh = v;
+}
 else if (msg.topic === 'winter_battery_threshold') {
     let value = Number(p);
 
@@ -620,4 +639,3 @@ return [
     { payload: JSON.stringify(s) },
     { payload: s }
 ];
-

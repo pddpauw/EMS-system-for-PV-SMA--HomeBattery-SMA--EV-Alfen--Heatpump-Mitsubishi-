@@ -526,6 +526,17 @@ if (!connected) {
 
     // Only treat as real disconnect after debounce.
     if (now - disconnectedSince >= EV_DISCONNECT_DEBOUNCE_MS) {
+        // v4.13: once per real disconnect -> default mode for the next connection:
+        // SMART · prijs (key ev_price), in SUMMER mode PV-overschot. Car choice back to AUTO.
+        if (evLatched) {
+            const summerDef = s.ems_mode === 'SUMMER';
+            s.ev_manual_pre_disconnect = false;
+            s.ev_smart_pre_disconnect = false;
+            s.ev_price_pre_disconnect = !summerDef;
+            s.ev_solar_pre_disconnect = summerDef;
+            if (!summerDef) s.ev_solar = false;
+            s.ev_car_select = 'AUTO';
+        }
         evLatched = false;
         flow.set('EV_connection_latched', false);
 
@@ -2748,7 +2759,8 @@ if (priceEvActive) {
     const ppFresh = !!(pp && pp.version === 1 && Number.isFinite(pp.updatedTs) &&
         now >= pp.updatedTs && now - pp.updatedTs <= 60000);
     const pr = ppFresh && pp.price && typeof pp.price === 'object' ? pp.price : null;
-    if (pr && pr.active === true && pr.chargeNow === true) priceKw = EV_MAX_KW;
+    // v4.13 SMART · prijs: power per planned quarter from the planner (peak budget), default max
+    if (pr && pr.active === true && pr.chargeNow === true) priceKw = clamp(Number(pr.chargeKw) || EV_MAX_KW, EV_MIN_KW, EV_MAX_KW);
     priceEvInfo = {
         planFresh: ppFresh, state: pr ? String(pr.state || '') : 'NO_PLAN',
         priceNowC: pr ? pr.priceNowC ?? null : null, thresholdC: pr ? pr.thresholdC ?? null : null,
@@ -4441,6 +4453,44 @@ if (
 
 }
 
+// v4.13.3: battery forced to SMA AUTO by a data/safety block or a Modbus fault latch. The EMS can
+// not hold the battery then, and SMA AUTO would feed the EV from the battery (25/12 01:29-01:44:
+// up to 5 kW). Pause the EV until the battery route is normal again (15 s on / 30 s off).
+// Only routes that are NOT caused by EV demand (no deadlock with the EV-protection HOLD).
+const BATT_FB_ROUTES = ['SMART_SAFETY_FALLBACK_SMA_AUTO', 'SMART_RECOVERY_STABILIZING_SMA_AUTO',
+    'SMART_WAIT_QUARTER_PLAN_SMA_AUTO', 'SMART_INVALID_ACTION_SMA_AUTO', 'MODBUS_FAULT_LATCHED_MANUAL_RESET_REQUIRED',
+    'FAILSAFE_AUTO_REQUEST', 'SMA_EV_PROTECTION_UNAVAILABLE_AUTO_FALLBACK'];
+const prevRouteV3 = flow.get('ems_unified_battery_route_v3') || {};
+const fbLatchedNow = flow.get('ems_writer_fault_latched') === true;
+const fbRouteNow = fbLatchedNow || (prevRouteV3.actualControl === 'AUTO' &&
+    BATT_FB_ROUTES.includes(String(prevRouteV3.status || '')) &&
+    Number.isFinite(Number(prevRouteV3.updatedTs)) && now - Number(prevRouteV3.updatedTs) < 60000);
+const evBattFb = context.get('ev_batt_fb_v4133') || { since: 0, okSince: 0, active: false, route: '', warned: false };
+if (fbRouteNow) {
+    evBattFb.okSince = 0;
+    if (!evBattFb.since) evBattFb.since = now;
+    evBattFb.route = fbLatchedNow ? 'MODBUS_FAULT_LATCHED' : String(prevRouteV3.status || '');
+    if (now - evBattFb.since >= 15000) evBattFb.active = true;
+} else {
+    evBattFb.since = 0;
+    if (evBattFb.active) {
+        if (!evBattFb.okSince) evBattFb.okSince = now;
+        if (now - evBattFb.okSince >= 30000) { evBattFb.active = false; evBattFb.warned = false; }
+    }
+}
+const evBattFbAllowed = manualActive && s.battery_ev_support_enabled === true;   // user allows battery -> EV
+const evBattFbPause = evBattFb.active && !evBattFbAllowed && connected && s.ev_enabled === true;
+if (evBattFbPause) {
+    if ((evKwReq > 0 || Actual_P_EV > 100) && !evBattFb.warned) {
+        node.warn('EV gepauzeerd: batterij in noodstand (' + evBattFb.route + '), SMA AUTO zou de wagen laden');
+        evBattFb.warned = true;
+    }
+    if (evKwReq > 0) reason.push('EV paused: battery in SMA AUTO fallback (' + evBattFb.route + ')');
+    evKwReq = 0;
+}
+context.set('ev_batt_fb_v4133', evBattFb);
+flow.set('ev_batt_fallback_pause_v1', { active: evBattFbPause, since: evBattFb.since || null, route: evBattFb.route, ts: now });
+
 let evA = evKwReq > 0 ? clamp((evKwReq * 1000) / (EV_DIV), 6, 16) : 0;
 // v4.12.0: evcc keep-alive alert (EV-data parser) -> shown in the EMS status line
 const evApiAlert = flow.get('ev_api_alert_v1');
@@ -4472,7 +4522,7 @@ let evReason = 'Normal logic';
 // v4.12.2: compact EV decision for 'Log EMS history 24h' (why the EV did / did not charge)
 flow.set('ems_ev_decision_v1', {
     v: 1, ts: now, kw: Math.round(evKwReq * 10) / 10, a: Math.round(evA * 10) / 10, ph: EV_PH,
-    why: !connected ? 'NC' : !s.ev_enabled ? 'OFF' : evFullThisConnection ? 'FULL'
+    why: !connected ? 'NC' : !s.ev_enabled ? 'OFF' : evBattFbPause ? 'BATT_FB' : evFullThisConnection ? 'FULL'
         : fullAfnameNegative ? 'NEG' : priceEvActive ? (priceKw > 0 ? 'PRICE' : 'PRICE_WAIT')
         : smartEvActive ? (smartPlanCharge ? 'SMART' : smartPvActive ? 'SMART_PV' : 'SMART_WAIT')
         : winterEvPriceActive ? 'WINTER' : manualActive && manualKw > 0 ? 'MAN'
@@ -4494,6 +4544,9 @@ if (!connected) {
 }
 else if (!s.ev_enabled) {
     evReason = 'EV master disabled';
+}
+else if (evBattFbPause) {
+    evReason = 'EV paused: battery in SMA AUTO fallback (' + evBattFb.route + ')';   // v4.13.3
 }
 else if (fullAfnameNegative && evKwReq > 0) {
     evReason = 'Negative afname price: EV max charge';
@@ -4524,7 +4577,7 @@ else if (manualActive && manualKw > 0) {
 }
 else if (priceEvActive && !(s.ev_solar && evKwReq > 0)) {
     evReason = 'PRICE EV: waiting (' + (priceEvInfo ? priceEvInfo.state : 'NO_PLAN') +
-        (priceEvInfo && priceEvInfo.priceNowC !== null ? ', ' + priceEvInfo.priceNowC + ' > ' + priceEvInfo.thresholdC + ' c/kWh' : '') + ')';
+        (priceEvInfo && priceEvInfo.priceNowC !== null && priceEvInfo.priceNowC > priceEvInfo.thresholdC ? ', ' + priceEvInfo.priceNowC + ' > ' + priceEvInfo.thresholdC + ' c/kWh' : '') + ')';   // v4.13: only when above the threshold
 }
 else if (s.ev_timer && schedulerActive && timerKw > 0) {
     evReason = `Timer EV active: ${timerKw.toFixed(1)}kW`;
@@ -6628,4 +6681,3 @@ if (context.get('consolidated_route_ui_key') !== routeUiKey ||
 // First seven outputs EXACTLY preserve existing EV/BAT/PV/writer wiring.
 // Eighth output is a READ-ONLY dashboard template on the existing EV_new tab.
 return [evMsg, batEnable, batPower, solarMsg, status, phase, powerMsg, routeUiMsg];
-

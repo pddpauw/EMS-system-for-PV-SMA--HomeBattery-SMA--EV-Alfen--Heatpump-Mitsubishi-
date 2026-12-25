@@ -2,7 +2,7 @@
 
 Home energy management system (EMS) built in Node-RED. It controls an SMA home battery, an SMA PV inverter, an Alfen EV charger and a Mitsubishi Ecodan heat pump on a dynamic (quarter-hour) electricity contract, while keeping the capacity-tariff peak under a fixed cap.
 
-**State:** EMS v4.12.7, Dashboard 2.0 only, December 2026. See [docs/changelog.md](docs/changelog.md).
+**State:** EMS v4.14.0, Dashboard 2.0 only, December 2026. See [docs/changelog.md](docs/changelog.md).
 
 ## Hardware
 
@@ -22,8 +22,9 @@ The Engine runs every 5 s. In short (full rules with the reason behind each one:
 1. **Hard rules first** — L1 current < 33 A, never inject at a negative injection price, the home battery never charges the EV, hot water is never missed, the quarter-hour peak stays under the cap (8 kW).
 2. **Battery (SMART mode)** — a dynamic-programming optimiser plans charge / discharge / hold per quarter over all known prices, the learned home load (incl. the planned heat-pump energy) and the PV forecast. Grid charging only when a later discharge earns the configured net margin.
 3. **Peak guard** — keeps every quarter under the cap: battery shaves, space heating pauses, the EV is throttled or paused, a hot-water run pauses for the rest of a quarter; the battery keeps a reserve for the next planned hot-water run.
-4. **EV** — modes manual, PV surplus, SMART (ready at a time, cheapest quarters) and price threshold, always under the peak cap. Switches automatically between 3 and 1 phase when only 1.4–4.5 kW is available (small PV surplus, or little room under the peak cap) — see [EV on 1 or 3 phases](#ev-on-1-or-3-phases).
+4. **EV** — modes manual, PV surplus, SMART DOEL (x % by a time, cheapest quarters) and SMART PRIJS (full in the cheapest quarters, never above a price threshold), always under the peak cap. Two cars (Mercedes EQB, Tesla Model Y); their state of charge comes from the car clouds via the evcc CLI — see [Cars](#cars-mercedes-eqb-and-tesla-via-evcc). Switches automatically between 3 and 1 phase when only 1.4–4.5 kW is available (small PV surplus, or little room under the peak cap) — see [EV on 1 or 3 phases](#ev-on-1-or-3-phases).
 5. **PV** — curtailed only at negative injection prices.
+   **Prices** — day-ahead from Energy-Charts, ENTSO-E as backup; an indicative outlook for D+2..D+5 on the dashboard.
 6. **Heat pump** — own planner: hot water in the cheapest quarters (price × COP), heating day plan on price × COP × heat demand within a comfort band, fireplace and peak-guard blocks. Hardware, ESP firmware and Node-RED side: [docs/heatpump.md](docs/heatpump.md).
 7. **Safety** — Modbus write handshake (803 → 0 W → 802 → 0 W), no direction change without a confirmed neutral, write faults latch to SMA AUTO with automatic recovery after transport glitches; stale measurements fall back to SMA AUTO.
 
@@ -46,6 +47,15 @@ Phase switching over Modbus is **not** on by default. It has to be set up on the
 4. The charger itself must be a 3-phase model with the 1/3-phase switching relay.
 
 Label names can differ slightly between ACE versions. After the setup, test with the *Test* card (with a car that is charging) before turning the automatic switching on: the card shows the register value **and** the phases that really carry current.
+
+## Cars: Mercedes EQB and Tesla via evcc
+
+The Alfen charger cannot tell the state of charge of the car, so the EMS reads it from the car's cloud with the **evcc command-line tool** (`evcc vehicle <name>`; the evcc service itself is off — Node-RED controls the charger). Full description: [docs/ev-cars.md](docs/ev-cars.md).
+
+- **Mercedes EQB** — evcc template `mercedes` with the Mercedes me account; free; read every 15 min while plugged in, plus a daily keep-alive so the login does not expire.
+- **Tesla Model Y** — evcc template `tesla` with an **own Tesla Fleet API app** (developer.tesla.com, pay per use with a monthly free credit). Access and refresh token made once with the MyTeslaMate token generator and put on the Pi with [`tools/evcc/ems_tesla_v2.py`](tools/evcc/ems_tesla_v2.py) (from a file, never typed in a chat). evcc renews the access token and stores the rotated refresh token itself (checked after 8 h). Read 30 s after plugging in, then hourly while charging, every 4 h otherwise.
+- **Which car is plugged in?** The Tesla is read first: plugged in at home → Tesla, otherwise → Mercedes. Afterwards the SoC rise is checked against the kWh of the charger; a dropdown overrides it.
+- No VIN, token or GPS position is stored or logged; for the position only "at home yes/no" is kept.
 
 ## Screenshots
 
@@ -74,6 +84,8 @@ Dashboard 2.0 (texts in Dutch), 13 Dec 2026.
 | `firmware/ecodan.yaml` | ESPHome config of the Ecodan UDP bridge (uses `!secret`). |
 | `docs/` | Decision tree, heat-pump control (hardware + ESP + Node-RED) and changelog. |
 | `tools/sbsdump/` | Network capture of the SMA battery around a Modbus fault (Python + systemd). |
+| `tools/evcc/` | Tesla tokens into the evcc vehicle config (`ems_tesla_v2.py`). |
+| `tools/prices/` | ENTSO-E token setup and backup price fetch, price history download, and the D+2..D+5 price outlook (`forecast/`: features, training, model, Pi predictor). |
 | `archive/v1/` | First published version (WINTER/SUMMER modes, old dashboard). |
 
 The `.js` / `.vue` files are copies for reading and diffing; `flows/ems_flows.json` is the source of truth.
@@ -82,7 +94,8 @@ The `.js` / `.vue` files are copies for reading and diffing; `flows/ems_flows.js
 
 - Needs `node-red-contrib-modbus`, `node-red-contrib-buffer-parser`, `@flowfuse/node-red-dashboard`.
 - `settings.js` needs a second context store: `contextStorage: { default: { module: 'memory' }, file: { module: 'localfilesystem' } }`.
-- Secrets (passwords, tokens) are not in the flows: they live in `~/.node-red/ems_geheim.json` and Node-RED's credential file.
+- Secrets (passwords, tokens) are not in the flows: they live in `~/.node-red/ems_geheim.json`, Node-RED's credential file and evcc's own `evcc.yaml` / `evcc.db` (car logins).
+- Optional: evcc ≥ 0.133 (CLI only) for the car SoC; Python 3 for the ENTSO-E backup and the price outlook (no extra packages on the Pi).
 - IP addresses are replaced by placeholders; fill in your own before importing:
 
   | Placeholder | Device |

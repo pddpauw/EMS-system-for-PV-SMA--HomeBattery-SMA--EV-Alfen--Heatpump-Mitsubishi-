@@ -20,6 +20,7 @@
 // electric heater): 55 °C at the tank sensor, then >= 54 °C for 60 min, on the warmest
 // afternoon 6-8 days after the last success, within the 8 kW quarter-hour cap.
 //
+// v4.12.8 (user 23/12): planned hot-water runs only go to the EMS (wp_forecast.dhw) in mode EMS.
 // v4.12.7 (user 19/12): each run is planned with the tank temperature EXPECTED at its start, from
 // a learned hot-water draw profile (mean drop per quarter of the day, weekday / weekend), so the
 // afternoon run after the morning showers is known to be long already at night (battery reserve).
@@ -1348,8 +1349,11 @@ let regr = null;
 // v4.6.0: planned hot-water runs [start, end, W] for the SMART EV planner (peak budget)
 // v4.6.2: W = heat-pump power during hot water as measured by the peak guard (29/11: 12.6 kW)
 const dhwFcW = pgv && Number(pgv.dhwW) > 3000 ? Number(pgv.dhwW) : 12500;
+// v4.12.8: planned jobs only in mode EMS. In VAKANTIE (and ZELFSTANDIG) the jobs stay 'gepland' but
+// never run; 22/12 the EMS charged a battery reserve for them (58 -> 93 % at 31-33 c, holiday, tank 26 °C).
+// A run that really goes on (st.run, e.g. a manual run) is still published.
 const dhwFc = [];
-for (const k of Object.keys(st.jobs)) {
+if (st.mode === 'EMS') for (const k of Object.keys(st.jobs)) {
     const J = st.jobs[k];
     if (J && J.status === 'gepland' && J.plan && J.plan.end > NOW) dhwFc.push([J.plan.start, J.plan.end, dhwFcW]);
 }
