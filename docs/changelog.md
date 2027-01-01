@@ -1,6 +1,18 @@
 # Changelog
 
-Short history of the EMS. Dates are 2026.
+Short history of the EMS. Dates are 2026 unless noted.
+
+## v4.14.3 — 1 Jan 2027
+- Peak guard, hot water: during the pause projection the guard now also counts the load measured now minus what the heat pump draws (compressor Hz × learned W/Hz, default 100 W/Hz; learned from the drop after every pause). 30 Dec 11:45: a 29.5 °C tank was reheated at 92 Hz while cooking (house up to 15.9 kW) → quarter 8.13 kW; replay now 7.5 kW.
+- EV pause during a battery fallback (v4.13.3) gets a time limit: after 45 min the EV charges anyway in manual mode, or in SMART DOEL when the ready time would otherwise be missed (the battery may then help the car; one log warning). SMART PRIJS / PV surplus stay paused.
+
+## v4.14.2 — 30 Dec
+- SMART battery optimiser yields to the Node-RED event loop between its DP passes (with cheap nights it needed 10–25 passes, 1.1–1.8 s on a Pi 3, which blocked Node-RED: up to 164 LAG events a day). Results are identical (180 replayed situations); the longest block dropped to about a third or less. A trigger that arrives during a run is not run in parallel but once more right after. Within a run, identical solve() configurations are reused.
+- The minute log (`ems_history_24h`) now holds the car's state of charge while it is plugged in at home: `ev.car` (T/M), `ev.soc` (planner estimate), `ev.socRead` (last read), `ev.ps` / `ev.need` (active SMART plan). No position or VIN.
+
+## v4.14.1 — 27 Dec
+- Peak guard counts on what the battery may really deliver (the same L1 / worst-case-PV limit the battery route uses; 26 Dec: 3.9 kW instead of the assumed 5 kW → hot-water pause too late, quarter 8.0–8.1 kW), and on the load of the last minutes during a hot-water pause.
+- October–March the worst-case PV jump for the L1 limit is 1.5 × the highest PV of the last 14 days, at least 6 kW (was always 10 kW), so the battery may give 5 kW in daylight again. Same rule in the 40149 writer. April–September unchanged.
 
 ## v4.14.0 — 25 Dec
 - **Price outlook D+2..D+5** on the control page (card *Prijsindicatie komende dagen*): expected all-in price per hour for the 4 days after the known day-ahead prices, classified cheap / average / expensive (±8 % vs the all-in mean of the last 7 days), cheapest 3-hour block per day, uncertainty band. Indicative only: no decision uses it yet.

@@ -41,6 +41,23 @@ let point = {
         if (d.full) point.ev.full = true;
         if (d.pm) point.ev.pm = d.pm;   // v4.12.4: phase-manager diagnostics
     }
+    // v4.14.2 (user 30/12): state of charge of the car in the log, only while it is plugged in at home.
+    // car = T/M, soc = planner estimate (last read + kWh of the Alfen since), socRead = last read
+    // from the car, ps/need = state and kWh still needed of the active SMART plan. No position/VIN.
+    const h = flow.get('ev_soc_home_v1');
+    if (h && h.pluggedInAtHome === true && Date.now() - Number(h.updatedTs) < 300000) {
+        point.ev = point.ev || {};
+        point.ev.car = h.car || null;
+        if (Number.isFinite(Number(h.socPct)) && h.socPct !== null) point.ev.socRead = Math.round(Number(h.socPct) * 10) / 10;
+        const sp = flow.get('ev_smart_plan_v1');
+        if (sp && Date.now() - Number(sp.updatedTs) < 300000) {
+            if (Number.isFinite(sp.socEst)) point.ev.soc = sp.socEst;
+            const pr = sp.price || {};
+            const act = sp.active ? sp : pr.active ? pr : null;
+            if (act) { point.ev.ps = String(act.state || ''); if (Number.isFinite(act.needKwh)) point.ev.need = act.needKwh; }
+        }
+        if (point.ev.soc === undefined && point.ev.socRead !== undefined) point.ev.soc = point.ev.socRead;
+    }
     const pg = flow.get('peak_guard_v1');
     if (pg && pg.v === 1 && Date.now() - Number(pg.ts) < 60000) point.peak = String(pg.status || '');
 }
