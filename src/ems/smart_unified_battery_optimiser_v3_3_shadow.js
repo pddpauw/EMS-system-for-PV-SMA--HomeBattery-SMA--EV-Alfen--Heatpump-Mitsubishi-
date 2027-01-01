@@ -21,7 +21,14 @@
 // Pure performance change: same objects, same functions, same results.
 // The whole node body runs inside one function so the editor's type checker
 // accepts the local built-in bindings below (no conflict with lib.es5.d.ts).
-return (function(){
+// v4.14.2: the optimiser yields to the event loop between DP passes (results identical, Node-RED
+// no longer blocked 1-2 s per run). A run that arrives while one is busy is not run in parallel:
+// it is remembered and the optimiser runs once more right after (fresh inputs, fresh 'now').
+const __busyTs=Number(context.get('smart_busy_v1'))||0;
+if(__busyTs&&globalThis.Date.now()-__busyTs<120000){context.set('smart_pending_v1',true);return null;}
+context.set('smart_busy_v1',globalThis.Date.now());
+const __yield=()=>new Promise(r=>setTimeout(r,0));
+const __runOnce=async function(){
 const __G=globalThis;
 const Math=__G.Math, Number=__G.Number, Array=__G.Array, Map=__G.Map, Set=__G.Set,
     WeakMap=__G.WeakMap, String=__G.String, Object=__G.Object,
@@ -354,7 +361,7 @@ const soc=flow.get('Battery_Soc');
 if(!finite(soc)||soc<0||soc>100||flow.get('battery_modbus_soc_stale')===true)
     return fail('Battery SoC invalid or stale');
 const home=[homeForecast(0),homeForecast(1),homeForecast(2)];
-__mark('1_inputs_home');
+__mark('1_inputs_home');await __yield();
 // SMART-only dated PV forecast from the existing Forecast.Solar HTTP tap.
 // Do NOT use the older corrected array here: its upstream parser carries
 // the last nonzero daytime PV value through to 21:45 on sparse responses.
@@ -523,9 +530,9 @@ function solarRegression(type){
     }
     return result;
 }
-__mark('2_pv_archiveIndex');
+__mark('2_pv_archiveIndex');await __yield();
 const correlation={WEEKDAY:solarRegression('WEEKDAY'),WEEKEND:solarRegression('WEEKEND')};
-__mark('3_solarRegression');
+__mark('3_solarRegression');await __yield();
 function pvDailyForecast(offset){
     const key=offset===0?'today':offset===1?'tomorrow':null;
     if(!key)return null;
@@ -611,7 +618,7 @@ const completedDays=archivedDays.length;
 const terminalConfidence=completedDays>=20?0.65:completedDays>=8?0.45:0.25;
 const terminalStoredValueC=Math.max(0,terminalReferenceBuyC)*ETA_D*terminalConfidence;
 
-__mark('4_priceForecast_terminal');
+__mark('4_priceForecast_terminal');await __yield();
 const slots=[];
 for(const item of plannedPriceRows){
     const price=item.price;
@@ -720,14 +727,30 @@ const gridPreEligibleExport=slots.map((s,t)=>{
 // so every quarter AFTER the last changed one has exactly the same value function
 // as in the previous pass: reuse those (same arithmetic, identical result).
 const __solveCache=[null,null];
+// v4.14.2 (27-30/12: 10-25 passes, 1,1-1,8 s per run on the Pi -> Node-RED LAG): strategy B and
+// the export plan often call solve() again with EXACTLY the same configuration as an earlier pass
+// (same allowed grid quarters, same no-discharge quarters, same export flag and forced first input).
+// solve() is deterministic for one run, so the earlier result is reused (identical object, result
+// and audit). Only within this run; nothing is kept between runs.
+const __solveMemo=new Map();
+let __solveMemoHits=0,__solveRuns=0;
 function solve(disabledGrid, forcedFirstGridInputKwh=0, opt){
     const allowExport=!!(opt&&opt.allowExport);
     const preEligible=allowExport?gridPreEligibleExport:gridPreEligible;
     // v3.4.7: quarters (estimated price) where discharge is not allowed in this pass.
     const noDis=(opt&&opt.noDischarge)||null;
-    const moves=new Array(count);
     const cfgGrid=new Uint8Array(count),cfgNoDis=new Uint8Array(count);
     for(let t=0;t<count;t++){cfgGrid[t]=preEligible[t]&&!disabledGrid.has(t)?1:0;cfgNoDis[t]=noDis&&noDis.has(t)?1:0;}
+    const __key=(allowExport?'X':'N')+String(forcedFirstGridInputKwh)+'|'+cfgGrid.join('')+'|'+cfgNoDis.join('');
+    const __hit=__solveMemo.get(__key);
+    if(__hit){__solveMemoHits++;return __hit;}
+    __solveRuns++;
+    const __res=__solveCore(cfgGrid,cfgNoDis,allowExport,forcedFirstGridInputKwh);
+    __solveMemo.set(__key,__res);
+    return __res;
+}
+function __solveCore(cfgGrid,cfgNoDis,allowExport,forcedFirstGridInputKwh){
+    const moves=new Array(count);
     const V=new Array(count);
     const cache=__solveCache[allowExport?1:0];
     let startT=count-1;
@@ -929,9 +952,9 @@ function auditPaidGrid(trace){
 }
 // Deterministic bounded refinement. If no audited path is found quickly,
 // disallow ALL paid grid charging rather than publish an unaudited claim.
-function solveAudited(opt,maxAttempts){
+async function solveAudited(opt,maxAttempts){
     // Strategy A (v3.3): disallow the culprit CHARGING quarters.
-    const A=solveAuditedA(opt,maxAttempts);
+    const A=await solveAuditedA(opt,maxAttempts);
     A.strategy='A';A.noDis=null;
     // v3.4.7 Strategy B: if A had to block charging quarters, also try keeping
     // them and instead forbid discharge in the ESTIMATED-price quarters that
@@ -941,6 +964,7 @@ function solveAudited(opt,maxAttempts){
     const dis=new Set(),noDis=new Set();let sv=null,au=null,ps=0;
     for(let attempt=0;attempt<maxAttempts;attempt++){
         ps++;
+        await __yield();
         sv=solve(dis,0,Object.assign({},opt,{noDischarge:noDis}));
         au=auditPaidGrid(sv.trace);
         if(au.passed)break;
@@ -956,10 +980,11 @@ function solveAudited(opt,maxAttempts){
     }
     return A;
 }
-function solveAuditedA(opt,maxAttempts){
+async function solveAuditedA(opt,maxAttempts){
     const dis=new Set();let sv=null,au=null,ps=0,fb=false;
     for(let attempt=0;attempt<maxAttempts;attempt++){
         ps++;
+        await __yield();
         sv=solve(dis,0,opt);
         au=auditPaidGrid(sv.trace);
         if(au.passed)break;
@@ -971,6 +996,7 @@ function solveAuditedA(opt,maxAttempts){
         fb=true;
         for(let i=0;i<count;i++)dis.add(i);
         ps++;
+        await __yield();
         sv=solve(dis,0,opt);
         au=auditPaidGrid(sv.trace);
     }
@@ -983,13 +1009,13 @@ function planObjectiveC(sv){
 // The plan WITHOUT export is always solved (same as v3.5). With export ON and
 // at least one quarter where export is allowed, the export plan is solved too
 // and used ONLY if its audited objective is better: never worse than before.
-let chosen=solveAudited({allowExport:false},12);
+let chosen=await solveAudited({allowExport:false},12);
 let exportPlanEvaluated=false,exportPlanChosen=false,exportPlanGainEur=null;
 const anyExportSlot=exportEnabled&&slots.some(s=>s.sellC>0&&!s.evAssumed&&!s.priceEstimated&&
     s.sellC>=ETA_D*terminalReferenceBuyC&&s.l1ExportHeadroomKw>0.05);
 if(anyExportSlot){
     exportPlanEvaluated=true;
-    const withExport=solveAudited({allowExport:true},20);
+    const withExport=await solveAudited({allowExport:true},20);
     if(withExport.au.passed){
         const gainC=planObjectiveC(withExport.sv)-(chosen.au.passed?planObjectiveC(chosen.sv):-Infinity);
         exportPlanGainEur=Number.isFinite(gainC)?r3(gainC/100):null;
@@ -1001,10 +1027,10 @@ if(anyExportSlot){
 const MAIN_OPT_CHOSEN={allowExport:exportPlanChosen,noDischarge:chosen.noDis||null};
 const disabledGrid=chosen.dis;
 let solved=chosen.sv,audit=chosen.au,passes=chosen.ps,fallbackNoGrid=chosen.fb;
-__mark('6_dp_audit');
+__mark('6_dp_audit');await __yield();
 if(!audit.passed)return fail('Grid-origin matching audit failed; no safe recommendation');
 const schedule=solved.schedule.map(f=>f());
-__mark('7_schedule');
+__mark('7_schedule');await __yield();
 const {state,baseCents,netCents,penaltyCents,
     chargeGrid,chargePv,discharge,exportPv,curtailPv,
     firstGridCharge,firstPvCharge,firstDischarge,marginChargeSlots}=solved;
@@ -1267,13 +1293,13 @@ let exportShadow={evaluated:false,reason:'NOT_EVALUATED',readOnly:true};
     }else{
         const dis=new Set();let sx=null,ax=null,px=0,fb=false;
         for(let attempt=0;attempt<20;attempt++){
-            px++;sx=solve(dis,0,{allowExport:true});ax=auditPaidGrid(sx.trace);
+            px++;await __yield();sx=solve(dis,0,{allowExport:true});ax=auditPaidGrid(sx.trace);
             if(ax.passed)break;
             const before=dis.size;for(const i of ax.violators)dis.add(i);
             if(dis.size===before)break;
         }
         if(!ax.passed){fb=true;for(let i=0;i<count;i++)dis.add(i);px++;
-            sx=solve(dis,0,{allowExport:true});ax=auditPaidGrid(sx.trace);}
+            await __yield();sx=solve(dis,0,{allowExport:true});ax=auditPaidGrid(sx.trace);}
         if(!ax.passed){
             exportShadow={evaluated:true,reason:'AUDIT_FAILED',readOnly:true};
         }else{
@@ -1356,6 +1382,7 @@ if(first.battery_charge_grid_kwh>0.001){
     // Compare the optimiser objective, NOT falsely reported cash savings.
     const baseObjective=-netCents-penaltyCents+terminalValuePlanC;
     for(const minExtraKwh of [0.5,1.0]){
+        await __yield();
         const trial=solve(disabledGrid,minExtraKwh,MAIN_OPT_CHOSEN);
         const extra=trial.trace.length ? trial.trace[0].gridInputKwh : 0;
         const feasible=extra>=minExtraKwh-1e-6;
@@ -1631,9 +1658,20 @@ flow.set(PLAN_KEY,diagnostic);
 flow.set(SCHEDULE_KEY,schedule);
 __mark('9_flowSet');
 const __ms=Date.now()-__smartT0;
-flow.set('smart_optimiser_timing_v1',{ts:Date.now(),ms:__ms,result:'OK',passes,slots:count,sections:__sections});
+flow.set('smart_optimiser_timing_v1',{ts:Date.now(),ms:__ms,result:'OK',passes,slots:count,sections:__sections,solves:__solveRuns,solvesReused:__solveMemoHits});
 node.status({fill:forecastMissing.length?'yellow':'green',shape:'dot',
     text:'SMART v3.3 '+first.action+' / PV '+r2(chargePv)+' / grid '+r2(chargeGrid)+' kWh · '+__ms+' ms · '+passes+' pass'});
 msg.payload=diagnostic;
 return msg;
+};
+return (async function(){
+    let __out=null;
+    try{
+        let __n=0;
+        do{context.set('smart_pending_v1',false);__out=await __runOnce();__n++;}
+        while(context.get('smart_pending_v1')===true&&__n<3);
+    }finally{context.set('smart_busy_v1',0);}
+    // Sent with node.send (works whether or not the runtime awaits a returned promise).
+    if(__out)node.send(__out);
+    return null;
 })();

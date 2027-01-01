@@ -266,6 +266,19 @@ function n(v, d = 0) { v = Number(v); return isFinite(v) ? v : d; }
 // limits as an economic SMART discharge: keep >= 250 W net import on the
 // three-phase meter (no export for the peak), L1 current 34 A - 1 A, and the
 // L1 worst case (all L1 load off, PV jumping up) before the next cycle.
+// v4.14.1 (user 27/12: "tussen oktober en maart is er geen 10 kW extra"): worst-case PV for the L1 rule.
+// October-March: 1.5x the highest PV of the last 14 days, at least 6 kW, at most 10 kW (Nov-Dec 2026:
+// max 2.9 kW, largest 2-min rise 1.2 kW). April-September: 10 kW as before. Daily maxima in flow 'pv_max_14d_v1'.
+function pvSeasonMaxW() {
+    const m = new Date().getMonth();
+    if (!(m >= 9 || m <= 2)) return 10000;
+    const pm = flow.get('pv_max_14d_v1') || {};
+    const days = pm.days && typeof pm.days === 'object' ? pm.days : {};
+    const cut = Date.now() - 14 * 86400000;
+    let mx = 0;
+    for (const [k, v] of Object.entries(days)) if (Date.parse(k + 'T12:00:00') >= cut && Number(v) > mx) mx = Number(v);
+    return Math.round(Math.max(6000, Math.min(10000, 1.5 * mx)));
+}
 function peakSafeDischargeW() {
     const totalGrid = Number(flow.get('P_Grid')), l1Grid = Number(flow.get('P1_Grid'));
     const measuredBatt = Number(flow.get('P_Batt'));
@@ -278,9 +291,27 @@ function peakSafeDischargeW() {
     const maxL1ExportW = (maxA - marginA) * vL1;
     const phaseCap = Math.max(0, l1Grid + measuredBatt + maxL1ExportW);
     const pvNowW = Math.max(0, Number(flow.get('P_PV')) || 0);
-    const pvWorstW = pvNowW > 100 ? 10000 : pvNowW + 500;
+    const pvWorstW = pvNowW > 100 ? pvSeasonMaxW() : pvNowW + 500;
     const worstCap = Math.max(0, maxL1ExportW - pvWorstW / 3);
     return Math.floor(Math.max(0, Math.min(5000, netCap, phaseCap, worstCap)) / 100) * 100;
+}
+// v4.14.1: the same L1 / worst-case-PV limits without the 'no export now' part (netCap): what the
+// battery may deliver for peak shaving once the load is there. Stored each cycle for the peak guard,
+// which runs before smartInEngine exists in a cycle.
+function peakBattPhaseCapW() {
+    const l1Grid = Number(flow.get('P1_Grid'));
+    const measuredBatt = Number(flow.get('P_Batt'));
+    const maxA = Number(smartInEngine?.observed?.l1ImportCapA);
+    const marginA = Number(smartInEngine?.observed?.l1SafetyMarginA);
+    const vL1 = Number(smartInEngine?.observed?.phase1VoltageV);
+    if (![l1Grid, measuredBatt, maxA, marginA, vL1].every(Number.isFinite) ||
+        !(maxA > marginA) || marginA < 0 || vL1 < 200 || vL1 > 255) return null;
+    const maxL1ExportW = (maxA - marginA) * vL1;
+    const phaseCap = Math.max(0, l1Grid + measuredBatt + maxL1ExportW);
+    const pvNowW = Math.max(0, Number(flow.get('P_PV')) || 0);
+    const pvWorstW = pvNowW > 100 ? pvSeasonMaxW() : pvNowW + 500;
+    const worstCap = Math.max(0, maxL1ExportW - pvWorstW / 3);
+    return Math.floor(Math.max(0, Math.min(5000, phaseCap, worstCap)) / 100) * 100;
 }
 function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
 // ============================================================
@@ -3415,7 +3446,13 @@ const peakEvBusy = Actual_P_EV > 100 || flow.get('EV_Charging') === true;
     } else pg.shaveMissSince = 0;
 }
 const peakBattFail = Number(pg.battFailUntil) > now;
-const peakBattAvailW = peakActive && peakSocOk && !peakEvBusy && !peakBattFail ? PEAK_BATT_MAX_W : 0;
+// v4.14.1 (26/12 13:30, quarter 8.0-8.1 kW): the route caps a shave at peakSafeDischargeW(): with any PV in
+// daylight 3.9 kW (L1 limit minus a worst-case PV jump), while the guard counted on 5 kW -> the hot-water
+// pause came too late. The guard now counts on the cap of the previous cycle (max 60 s old).
+const peakCapPrev = flow.get('peak_batt_phase_cap_v1') || {};
+const peakBattCapW = Number(peakCapPrev.ts) > 0 && now - Number(peakCapPrev.ts) <= 60000 &&
+    Number.isFinite(Number(peakCapPrev.w)) ? clamp(Number(peakCapPrev.w), 0, PEAK_BATT_MAX_W) : PEAK_BATT_MAX_W;
+const peakBattAvailW = peakActive && peakSocOk && !peakEvBusy && !peakBattFail && peakBattCapW >= 200 ? peakBattCapW : 0;
 
 let peakShaveW = 0, peakEvMaxW = EV_MAX_KW * 1000, peakStatus = 'OK', peakEvLimited = false;
 const peakOverW = peakBaseW + peakEvReqW - peakAllowedW;
@@ -3493,9 +3530,22 @@ if (!peakActive || peakEvOverAllowed) {
         : pg.hpPause ? 'VERWARMING_PAUZE' : 'OK';
     // ---- v4.6.2 hot-water pause: run as long as the quarter allows, then pause the rest ----
     if (pg.dhwPauseQ === peakQStart) {
-        if (!pg.dhwStopSeen && peakBaseW < pg.houseW + 3000) {          // learn the FTC stop delay
-            pg.dhwStopSeen = true;
+        // v4.14.3: the stop is also seen when the heat pump leaves 'dhw' (30/12: the house kept 6-9 kW
+        // after the stop, so 'base < houseW + 3 kW' never came).
+        if (!pg.dhwStopSeen && (peakBaseW < pg.houseW + 3000 || (peakWpFresh && peakWp.state !== 'dhw'))) {
+            pg.dhwStopSeen = true; pg.dhwStopTs = now;
             pg.dhwStopS = Math.round(0.7 * clamp(n(pg.dhwStopS, 120), 20, 400) + 0.3 * clamp((now - pg.dhwPauseTs) / 1000, 10, 400));
+        }
+        // v4.14.3: learn the heat-pump draw during hot water = base just before the pause minus the base
+        // 45-90 s after the stop (compressor ramped down).
+        if (pg.dhwStopSeen && !pg.hpDhwLearnedQ && Number(pg.dhwStopTs) > 0 && now - pg.dhwStopTs >= 45000 &&
+            now - pg.dhwStopTs <= 90000 && peakWpFresh && peakWp.state !== 'dhw' && Number.isFinite(pg.dhwPauseBaseW)) {
+            const drop = pg.dhwPauseBaseW - peakBaseW;
+            if (drop >= 1500 && drop <= 14000) {
+                pg.hpDhwW = Math.round(0.5 * clamp(n(pg.hpDhwW, drop), 1500, 14000) + 0.5 * drop);
+                if (Number(pg.dhwPauseHz) >= 30) pg.hpWPerHz = Math.round(0.5 * clamp(n(pg.hpWPerHz, 100), 60, 160) + 0.5 * clamp(drop / pg.dhwPauseHz, 60, 160));
+            }
+            pg.hpDhwLearnedQ = peakQStart;
         }
     } else if (peakHpDhw) {
         const leftS = (peakQStart + PEAK_Q_MS - now) / 1000;
@@ -3503,10 +3553,29 @@ if (!peakActive || peakEvOverAllowed) {
         // v4.10.6: the battery delivers what it does now + the SMA ramp, not its maximum at once
         const battEffW = Math.min(peakBattAvailW, Math.max(0, P_Batt_ctrl) + PEAK_BATT_RAMP_WPS * delayS / 2);
         const runImportW = Math.max(0, peakBaseW - battEffW);
-        const pausedW = Math.max(0, n(pg.houseW, 1000));
+        // v4.14.1: the house load during the pause = mean of the long-term idle load and the load of the
+        // last minutes before the run (26/12: learned ~1 kW, real 1.3-3 kW after the pause, 3-5 kW before).
+        const idleRecentW = Number(pg.idleRecentTs) > 0 && now - Number(pg.idleRecentTs) <= 3600000
+            ? clamp(n(pg.idleRecentW, 0), 0, 4000) : 0;
+        const houseLongW = Math.max(0, n(pg.houseW, 1000));
+        // v4.14.3 (30/12 11:45, 8,13 kW: cooking started during the run, 6-9 kW after the pause): also
+        // the load measured now minus the heat-pump draw (learned, default 80 % of the learned run power,
+        // max 9 kW). At low compressor speed this is too low and the other terms win; never above 8 kW.
+        // Heat-pump draw now = compressor Hz (global 'ecodan', fresh) x learned W/Hz (default 100 W/Hz:
+        // 26/12 and 30/12 ±9,2 kW at 92 Hz); without Hz the learned draw, default 9 kW.
+        const ecoV = ((global.get('ecodan') || {}).v) || {};
+        const ecoFresh = Number((global.get('ecodan') || {}).lastRx) > 0 && now - Number((global.get('ecodan') || {}).lastRx) <= 60000;
+        const hzNow = ecoFresh ? Number(ecoV.compressorHz) : NaN;
+        const wPerHz = clamp(n(pg.hpWPerHz, 100), 60, 160);
+        const hpDhwEstW = Number.isFinite(hzNow) && hzNow >= 20 ? clamp(hzNow * wPerHz, 1500, 14000)
+            : clamp(n(pg.hpDhwW, 9000), 1500, 14000);
+        const nowOtherW = Math.max(0, peakBaseW - hpDhwEstW);
+        const pausedW = Math.min(8000, Math.max(houseLongW, (houseLongW + idleRecentW) / 2, nowOtherW));
         const projWh = pg.eWh + runImportW * delayS / 3600 + pausedW * Math.max(0, leftS - delayS) / 3600;
         if (projWh >= peakTargetW * 0.25 - 20) {
             pg.dhwPauseQ = peakQStart; pg.dhwPauseTs = now; pg.dhwStopSeen = false;
+            pg.dhwPauseBaseW = peakBaseW; pg.dhwStopTs = 0; pg.hpDhwLearnedQ = 0;
+            pg.dhwPauseHz = Number.isFinite(hzNow) ? hzNow : null;
             reason.push('Peak guard: hot water paused for the rest of this quarter');
         }
     }
@@ -3515,6 +3584,11 @@ if (!peakActive || peakEvOverAllowed) {
 // v4.6.2 learn house load (heat pump idle, no PV) and the heat-pump power during hot water
 if (gridDataFresh && peakWpFresh && peakWp.state === 'idle' && (Number(flow.get('P_PV')) || 0) < 50 && peakBaseW > 0)
     pg.houseW = Math.round(0.99 * clamp(n(pg.houseW, 1000), 200, 4000) + 0.01 * clamp(peakBaseW, 200, 4000));
+if (gridDataFresh && peakWpFresh && peakWp.state === 'idle' && peakDt > 0) {
+    const a = clamp(peakDt / 180, 0, 1);
+    pg.idleRecentW = Math.round((1 - a) * clamp(n(pg.idleRecentW, peakBaseW), 0, 8000) + a * clamp(peakBaseW, 0, 8000));
+    pg.idleRecentTs = now;
+}
 if (gridDataFresh && peakHpDhw && peakBaseW - n(pg.houseW, 1000) > 6000)
     pg.dhwW = Math.round(0.98 * clamp(n(pg.dhwW, 12500), 4000, 16000) + 0.02 * clamp(peakBaseW - n(pg.houseW, 1000), 4000, 16000));
 // 5. room for grid charging the battery within the budget (after the EV limit)
@@ -3634,6 +3708,7 @@ const peakGuard = {
     reserveSoc: peakReserveOn && peakNeed ? peakNeed.soc : 0, reserveCfgSoc: peakCfg.reserveSoc, reserveNeed: peakNeed,
     holdSoc: peakReserveOn && peakNeed ? Math.ceil(peakHoldSoc) : 0,   // v4.10.4: below this no economic discharge
     dhwPause: pg.dhwPauseQ === peakQStart, dhwW: Math.round(n(pg.dhwW, 12500)), houseW: Math.round(n(pg.houseW, 1000)),
+    hpDhwW: Number.isFinite(pg.hpDhwW) ? Math.round(pg.hpDhwW) : null, hpWPerHz: Number.isFinite(pg.hpWPerHz) ? pg.hpWPerHz : null,
     allowedW: Math.round(peakAllowedW),
     quarterKwhSoFar: Math.round(pg.eWh) / 1000, quarterSecs: Math.round(pg.secs || 0),
     quarterForecastKw: Math.round((pg.eWh + Math.max(0, P_Grid_ctrl) * peakLeftS / 3600) * 4) / 1000,
@@ -4479,7 +4554,28 @@ if (fbRouteNow) {
     }
 }
 const evBattFbAllowed = manualActive && s.battery_ev_support_enabled === true;   // user allows battery -> EV
-const evBattFbPause = evBattFb.active && !evBattFbAllowed && connected && s.ev_enabled === true;
+// v4.14.3 (user 1/1): time limit. After 45 min of fallback the EV charges again when the user's goal
+// needs it: manual charging, or SMART DOEL whose ready time is at risk (time left <= time needed x 1,15
+// + 30 min, or deadline passed). SMART PRIJS / PV have no deadline and stay paused.
+const EV_FB_LIMIT_MS = 45 * 60000;
+let evBattFbOverride = '';
+if (evBattFb.active && evBattFb.since && now - evBattFb.since >= EV_FB_LIMIT_MS && evKwReq > 0 && connected) {
+    if (manualActive) evBattFbOverride = 'MAN';
+    else if (smartEvActive) {
+        const spF = flow.get('ev_smart_plan_v1') || {};
+        const dlF = Number(spF.deadlineTs), needF = Number(spF.needKwh), kwF = Math.max(1, Number(spF.chargeKw) || EV_MAX_KW);
+        if (spF.state === 'DEADLINE_PASSED' || (Number.isFinite(dlF) && Number.isFinite(needF) && needF > 0 &&
+            dlF - now <= needF / kwF * 3600000 * 1.15 + 1800000)) evBattFbOverride = 'DEADLINE';
+    }
+}
+if (evBattFbOverride && !evBattFb.overrideWarned) {
+    node.warn('EV laadt ondanks batterij-noodstand (' + evBattFb.route + ', > 45 min): ' +
+        (evBattFbOverride === 'MAN' ? 'handmatig laden' : 'SMART DOEL-tijdstip in gevaar') + ' - de batterij kan de wagen mee voeden');
+    evBattFb.overrideWarned = true;
+}
+if (!evBattFb.active) evBattFb.overrideWarned = false;
+if (evBattFbOverride) reason.push('EV: battery fallback > 45 min -> charging anyway (' + evBattFbOverride + ')');
+const evBattFbPause = evBattFb.active && !evBattFbAllowed && !evBattFbOverride && connected && s.ev_enabled === true;
 if (evBattFbPause) {
     if ((evKwReq > 0 || Actual_P_EV > 100) && !evBattFb.warned) {
         node.warn('EV gepauzeerd: batterij in noodstand (' + evBattFb.route + '), SMA AUTO zou de wagen laden');
@@ -4489,7 +4585,8 @@ if (evBattFbPause) {
     evKwReq = 0;
 }
 context.set('ev_batt_fb_v4133', evBattFb);
-flow.set('ev_batt_fallback_pause_v1', { active: evBattFbPause, since: evBattFb.since || null, route: evBattFb.route, ts: now });
+flow.set('ev_batt_fallback_pause_v1', { active: evBattFbPause, since: evBattFb.since || null, route: evBattFb.route,
+    override: evBattFbOverride || null, ts: now });
 
 let evA = evKwReq > 0 ? clamp((evKwReq * 1000) / (EV_DIV), 6, 16) : 0;
 // v4.12.0: evcc keep-alive alert (EV-data parser) -> shown in the EMS status line
@@ -5515,7 +5612,7 @@ const SMART_AUTO_MAX_CHARGE_W = 5000;
 const SMART_AUTO_MAX_DISCHARGE_W = 5000;
 const SMART_DISCHARGE_GRID_MARGIN_W = 250;
 // v3.4.0: PV inverter maximum AC power (SMA Tripower 10 kW, 3-phase).
-const SMART_PV_MAX_W = 10000;
+const SMART_PV_MAX_W = pvSeasonMaxW();   // v4.14.1: 10 kW, October-March lower (see pvSeasonMaxW)
 let smartDischargeCaps = null;
 const smartAutoSelected = s.battery_operating_mode === 'SMART';
 const smartDataGatesPassNow = smartAutoSelected &&
@@ -6464,6 +6561,20 @@ if (activeBatteryMode !== 'LEGACY') {
     }
 }
 // v4.9.1: remember the shave that was really commanded this cycle (delivery check, next cycle)
+{ const capW = peakBattPhaseCapW(); flow.set('peak_batt_phase_cap_v1', capW === null ? { w: null, ts: 0 } : { w: capW, ts: now }); }
+{   // v4.14.1: daily PV maximum (14 days) for pvSeasonMaxW()
+    const pvW = Number(flow.get('P_PV'));
+    if (Number.isFinite(pvW) && pvW >= 0 && pvW < 20000) {
+        const pm = flow.get('pv_max_14d_v1') || {};
+        const days = pm.days && typeof pm.days === 'object' ? pm.days : {};
+        const dk = localDateKey(nowDate);
+        if (!(Number(days[dk]) >= pvW)) {
+            days[dk] = Math.round(pvW);
+            const ks = Object.keys(days).sort(); while (ks.length > 16) delete days[ks.shift()];
+            flow.set('pv_max_14d_v1', { days, updatedTs: now });
+        }
+    }
+}
 flow.set('peak_shave_cmd_w', String(realRouteStatus).indexOf('PEAK_SHAVE_DISCHARGE') === 0 && battControl === 'DISCHARGE' ? Math.max(0, Number(battW) || 0) : 0);
 flow.set('ems_unified_battery_route_v3', {
     updatedTs: consolidatedNow, mode: activeBatteryMode, status: realRouteStatus,

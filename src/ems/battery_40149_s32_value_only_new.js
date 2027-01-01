@@ -272,7 +272,18 @@ if (watts > 0 && selected === 'SMART') {
     // v3.4.0 L1 AT ALL TIMES (same rule as the Engine): assume all L1 load may
     // switch off and PV may jump to its maximum (1/3 on L1) before the next cycle.
     const pvNowW = Math.max(0, Number(flow.get('P_PV')) || 0);
-    const pvWorstW = pvNowW > 100 ? 10000 : pvNowW + 500;
+    // v4.14.1 (user 27/12): October-March no 10 kW PV jump -> same seasonal worst case as the Engine
+    // (1.5x the PV maximum of the last 14 days, 6-10 kW; April-September 10 kW).
+    const pvSeasonW = (() => {
+        const m = new Date().getMonth();
+        if (!(m >= 9 || m <= 2)) return 10000;
+        const days = (flow.get('pv_max_14d_v1') || {}).days || {};
+        const cut = Date.now() - 14 * 86400000;
+        let mx = 0;
+        for (const [k, v] of Object.entries(days)) if (Date.parse(k + 'T12:00:00') >= cut && Number(v) > mx) mx = Number(v);
+        return Math.round(Math.max(6000, Math.min(10000, 1.5 * mx)));
+    })();
+    const pvWorstW = pvNowW > 100 ? pvSeasonW : pvNowW + 500;
     const l1WorstCaseCapW = Math.max(0, maxL1ExportW - pvWorstW / 3);
     const maxPhysical = Math.max(0, Math.min(
         5000,
@@ -352,5 +363,3 @@ msg.payload = {
     unitid: 3, address: 40149, quantity: 2
 };
 return msg;
-
-

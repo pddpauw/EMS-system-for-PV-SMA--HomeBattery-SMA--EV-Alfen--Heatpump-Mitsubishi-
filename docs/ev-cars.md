@@ -123,4 +123,14 @@ SMART planner: last read + energy delivered by the charger since then).
   Without a SoC it charges in every quarter under the threshold.
 - The peak cap (8 kW), L1 < 33 A and "the home battery never charges the EV" apply in all modes.
   Since v4.13.3 the EV is also paused while the battery is in its SMA AUTO fallback (data block
-  or Modbus fault), because SMA AUTO would cover the car from the battery.
+  or Modbus fault), because SMA AUTO would cover the car from the battery. Since v4.14.3 that pause
+  has a time limit: after 45 min the car charges anyway in manual mode, or in SMART DOEL when the
+  ready time would otherwise be missed. SMART PRIJS and PV surplus stay paused (no deadline).
+- After a real unplug the modes go back to SMART PRIJS (no deadline). A SMART DOEL ready time is
+  set per connection.
+
+## 6. State of charge in the minute log
+
+Since v4.14.2 `ems_history_24h` contains, while a car is plugged in at home, `ev.car` (T/M),
+`ev.soc` (estimate: last read + energy of the charger since), `ev.socRead` (last read of the car)
+and `ev.ps` / `ev.need` (state and kWh still needed of the active SMART plan). No position or VIN.
